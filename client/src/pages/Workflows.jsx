@@ -34,7 +34,7 @@ import { Card, Button, Badge } from '../components/ui'
 import { exportToPdf } from '../utils/exportPdf'
 import { MarkdownRenderer } from '../components/MarkdownRenderer'
 
-axios.defaults.baseURL = import.meta.env.VITE_BASE_URL
+axios.defaults.baseURL = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && (!import.meta.env.VITE_BASE_URL || import.meta.env.VITE_BASE_URL.includes('localhost'))) ? 'https://visionary-ai-8k4n.onrender.com' : (import.meta.env.VITE_BASE_URL || 'https://visionary-ai-8k4n.onrender.com')
 
 const workflowTemplates = [
   {
