@@ -1,13 +1,12 @@
 import React, { useState } from 'react'
 import { Sparkles, Clipboard, FileDown, FileText, Hash } from 'lucide-react'
-import axios from 'axios'
+import api from '../utils/api'
 import { useAuth } from '@clerk/clerk-react'
 import toast from 'react-hot-toast'
 import { MarkdownRenderer } from '../components/MarkdownRenderer'
+import AiFeedbackWidget from '../components/AiFeedbackWidget'
 import { exportToPdf } from '../utils/exportPdf'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Textarea, Button, EmptyState, LoadingIndicator } from '../components/ui'
-
-axios.defaults.baseURL = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && (!import.meta.env.VITE_BASE_URL || import.meta.env.VITE_BASE_URL.includes('localhost'))) ? 'https://visionary-ai-8k4n.onrender.com' : (import.meta.env.VITE_BASE_URL || 'https://visionary-ai-8k4n.onrender.com')
 
 const quickPercentages = [25, 50, 75]
 
@@ -16,6 +15,7 @@ const SummarizeArticle = () => {
   const [reducePercent, setReducePercent] = useState('50')
   const [loading, setLoading] = useState(false)
   const [summary, setSummary] = useState('')
+  const [creationId, setCreationId] = useState(null)
 
   const { getToken } = useAuth()
 
@@ -35,7 +35,7 @@ const SummarizeArticle = () => {
       setLoading(true)
       const token = await getToken()
 
-      const { data } = await axios.post(
+      const { data } = await api.post(
         '/api/ai/summarize-article',
         {
           text: inputText,
@@ -48,6 +48,7 @@ const SummarizeArticle = () => {
 
       if (data.success) {
         setSummary(data.summary)
+        setCreationId(data.creationId || null)
       } else {
         toast.error(data.message || 'Failed to get summary.')
       }
@@ -230,8 +231,20 @@ const SummarizeArticle = () => {
                 description="Paste an article or text on the left and click 'Generate Summary' to see the condensed output."
               />
             ) : (
-              <div className="max-h-[600px] overflow-y-auto pr-2">
-                <MarkdownRenderer content={summary} />
+              <div className="space-y-4">
+                <div className="max-h-[600px] overflow-y-auto pr-2">
+                  <MarkdownRenderer content={summary} />
+                </div>
+                <AiFeedbackWidget
+                  module="content_generation"
+                  responseId={creationId ? `creation:${creationId}` : `summary:${reducePercent}:${summary.length}`}
+                  metadata={{ taskType: 'summarize', language: 'English' }}
+                  evaluationPayload={{
+                    prompt: inputText.slice(0, 600),
+                    responseText: summary,
+                    context: {},
+                  }}
+                />
               </div>
             )}
           </CardContent>

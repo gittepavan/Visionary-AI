@@ -16,8 +16,6 @@ import Button from './ui/Button'
 import Badge from './ui/Badge'
 import { generateInvoicePdf } from '../utils/generateInvoicePdf'
 
-axios.defaults.baseURL = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && (!import.meta.env.VITE_BASE_URL || import.meta.env.VITE_BASE_URL.includes('localhost'))) ? 'https://visionary-ai-8k4n.onrender.com' : (import.meta.env.VITE_BASE_URL || 'https://visionary-ai-8k4n.onrender.com')
-
 // Dynamically load Razorpay checkout script
 const loadRazorpayScript = () => {
   return new Promise((resolve) => {
@@ -116,10 +114,15 @@ const Plan = () => {
       }
 
       const { order, keyId, userName, userEmail } = data
+      const resolvedKey = keyId || import.meta.env.VITE_RAZORPAY_KEY_ID
+      if (!resolvedKey) {
+        toast.error('Razorpay public key is not configured.')
+        return
+      }
 
       // Razorpay Checkout Configuration
       const options = {
-        key: keyId || import.meta.env.VITE_RAZORPAY_KEY_ID || 'rzp_test_TnlfdnBEdspM2x',
+        key: resolvedKey,
         amount: order.amount,
         currency: order.currency || 'INR',
         name: 'Visionary.ai',

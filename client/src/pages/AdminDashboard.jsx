@@ -25,11 +25,10 @@ import {
 } from 'lucide-react'
 import { useAuth, useUser } from '@clerk/clerk-react'
 import { useNavigate } from 'react-router-dom'
-import axios from 'axios'
+import api from '../utils/api'
 import toast from 'react-hot-toast'
-import { Card, Button, Badge, EmptyState } from '../components/ui'
-
-axios.defaults.baseURL = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && (!import.meta.env.VITE_BASE_URL || import.meta.env.VITE_BASE_URL.includes('localhost'))) ? 'https://visionary-ai-8k4n.onrender.com' : (import.meta.env.VITE_BASE_URL || 'https://visionary-ai-8k4n.onrender.com')
+import { Card, Button } from '../components/ui'
+import AdminFeedbackAnalytics from '../components/AdminFeedbackAnalytics'
 
 const AdminDashboard = () => {
   const { getToken } = useAuth()
@@ -37,10 +36,14 @@ const AdminDashboard = () => {
   const navigate = useNavigate()
 
   const [overview, setOverview] = useState(null)
+  const [feedbackAnalytics, setFeedbackAnalytics] = useState(null)
+  const [adminWindowDays, setAdminWindowDays] = useState(30)
   const [usersList, setUsersList] = useState([])
   const [auditLogs, setAuditLogs] = useState([])
   const [loading, setLoading] = useState(true)
   const [unauthorized, setUnauthorized] = useState(false)
+  const [isAdminAccess, setIsAdminAccess] = useState(true)
+  const [canClaimAdmin, setCanClaimAdmin] = useState(false)
   const [userSearch, setUserSearch] = useState('')
   const [isClaiming, setIsClaiming] = useState(false)
   const [userToDelete, setUserToDelete] = useState(null)
@@ -51,7 +54,7 @@ const AdminDashboard = () => {
     try {
       setIsDeleting(true)
       const token = await getToken()
-      const { data } = await axios.delete(`/api/admin/users/${userToDelete.id}`, {
+      const { data } = await api.delete(`/api/admin/users/${userToDelete.id}`, {
         headers: { Authorization: `Bearer ${token}` }
       })
 
@@ -71,18 +74,33 @@ const AdminDashboard = () => {
     }
   }
 
-  const fetchAdminData = async () => {
+  const fetchAdminData = async (daysOverride = adminWindowDays) => {
     try {
       setLoading(true)
       const token = await getToken()
       const headers = { Authorization: `Bearer ${token}` }
 
-      const [overRes, usersRes, logsRes] = await Promise.all([
-        axios.get('/api/admin/overview', { headers }).catch(err => ({
+      const statusRes = await api.get('/api/admin/status', { headers }).catch(() => ({
+        data: { success: false, isAdmin: false, canClaimAdmin: false }
+      }))
+
+      const serverIsAdmin = Boolean(statusRes.data?.isAdmin)
+      const serverCanClaim = Boolean(statusRes.data?.canClaimAdmin)
+      setIsAdminAccess(serverIsAdmin || serverCanClaim)
+      setCanClaimAdmin(serverCanClaim)
+
+      if (!serverIsAdmin && !serverCanClaim) {
+        setUnauthorized(true)
+        return
+      }
+
+      const [overRes, usersRes, logsRes, fbRes] = await Promise.all([
+        api.get(`/api/admin/overview?days=${daysOverride}`, { headers }).catch(err => ({
           data: { success: false, status: err.response?.status, message: err.response?.data?.message || err.message }
         })),
-        axios.get('/api/admin/users', { headers }).catch(() => ({ data: { success: false, users: [] } })),
-        axios.get('/api/admin/audit-logs', { headers }).catch(() => ({ data: { success: false, logs: [] } }))
+        api.get('/api/admin/users', { headers }).catch(() => ({ data: { success: false, users: [] } })),
+        api.get('/api/admin/audit-logs', { headers }).catch(() => ({ data: { success: false, logs: [] } })),
+        api.get(`/api/admin/feedback-analytics?days=${daysOverride}`, { headers }).catch(() => ({ data: { success: false } }))
       ])
 
       if (overRes.data?.status === 403 || overRes.data?.message?.includes('Forbidden')) {
@@ -94,6 +112,7 @@ const AdminDashboard = () => {
       if (overRes.data?.success) setOverview(overRes.data.overview)
       if (usersRes.data?.success) setUsersList(usersRes.data.users || [])
       if (logsRes.data?.success) setAuditLogs(logsRes.data.logs || [])
+      if (fbRes.data?.success) setFeedbackAnalytics(fbRes.data)
     } catch (err) {
       console.error("Admin fetch error:", err)
       if (err.response?.status === 403) setUnauthorized(true)
@@ -106,7 +125,7 @@ const AdminDashboard = () => {
     try {
       setIsClaiming(true)
       const token = await getToken()
-      const { data } = await axios.post(
+      const { data } = await api.post(
         '/api/admin/claim-role',
         {},
         { headers: { Authorization: `Bearer ${token}` } }
@@ -141,12 +160,10 @@ const AdminDashboard = () => {
     )
   })
 
-  const adminEmail = (import.meta.env.VITE_ADMIN_EMAIL || 'gittepavan443@gmail.com').toLowerCase().trim()
   const userEmails = (user?.emailAddresses || []).map(e => (typeof e === 'string' ? e : e.emailAddress || '').toLowerCase().trim())
-  const isOwnerCandidate = userEmails.includes(adminEmail)
 
-  // Strictly block other accounts from accessing this module
-  if (user && !isOwnerCandidate) {
+  // Strictly block non-admin accounts from accessing this module
+  if (!loading && user && !isAdminAccess && !canClaimAdmin) {
     return (
       <div className="h-full flex items-center justify-center p-6 bg-slate-50/50">
         <Card className="p-8 max-w-md text-center space-y-4 shadow-md border-slate-200">
@@ -155,7 +172,7 @@ const AdminDashboard = () => {
           </div>
           <h2 className="text-lg font-bold text-slate-900">Access Restricted</h2>
           <p className="text-xs text-slate-500 leading-relaxed">
-            The Platform Operations console is strictly reserved for the verified administrator (<span className="font-mono text-slate-700">{adminEmail}</span>).
+            The Platform Operations console is strictly reserved for server-authorized platform administrators.
           </p>
           <div className="pt-2">
             <Button
@@ -173,7 +190,7 @@ const AdminDashboard = () => {
     )
   }
 
-  // Unauthorized Gatekeeper View (for owner needing initial claim)
+  // Unauthorized Gatekeeper View (for configured admin needing initial claim)
   if (unauthorized) {
     const userEmail = userEmails[0] || ''
 
@@ -208,7 +225,7 @@ const AdminDashboard = () => {
               Back to Workspace
             </Button>
 
-            {isOwnerCandidate && (
+            {canClaimAdmin && (
               <Button
                 variant="primary"
                 size="md"
@@ -243,12 +260,30 @@ const AdminDashboard = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 text-xs">
+            {[7, 30, 90].map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => {
+                  setAdminWindowDays(d)
+                  fetchAdminData(d)
+                }}
+                className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                  adminWindowDays === d ? 'bg-primary text-white' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {d}d
+              </button>
+            ))}
+          </div>
+
           <Button
             size="sm"
             variant="outline"
             leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />}
-            onClick={fetchAdminData}
+            onClick={() => fetchAdminData(adminWindowDays)}
             disabled={loading}
           >
             {loading ? 'Refreshing...' : 'Refresh Telemetry'}
@@ -288,9 +323,14 @@ const AdminDashboard = () => {
             {/* Total Users */}
             <Card className="p-5 flex items-center justify-between">
               <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Users</span>
-                <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">{overview.totalUsers}</h3>
-                <span className="text-[11px] text-slate-500 mt-0.5 block">Clerk directory sync</span>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Users (Active 7d)</span>
+                <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">
+                  {overview.totalUsers}{' '}
+                  <span className="text-sm font-bold text-primary">({overview.activeUsers?.last7Days ?? 0} active)</span>
+                </h3>
+                <span className="text-[11px] text-slate-500 mt-0.5 block">
+                  {overview.activeUsers?.inWindow ?? 0} active in {overview.activeUsers?.windowDays || 30}d window
+                </span>
               </div>
               <div className="p-3 rounded-2xl bg-indigo-50 text-primary shadow-xs">
                 <Users className="w-6 h-6" />
@@ -300,9 +340,13 @@ const AdminDashboard = () => {
             {/* Platform Generations */}
             <Card className="p-5 flex items-center justify-between">
               <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Creations Output</span>
-                <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">{overview.totalCreations}</h3>
-                <span className="text-[11px] text-slate-500 mt-0.5 block">Stored in PostgreSQL</span>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total AI Operations</span>
+                <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">
+                  {overview.totalAiOperations ?? overview.totalCreations}
+                </h3>
+                <span className="text-[11px] text-slate-500 mt-0.5 block">
+                  {overview.creditSummary?.totalLoggedCreditsUsed ?? 0} credits logged • {overview.errorStats?.failureRatePct ?? 0}% err
+                </span>
               </div>
               <div className="p-3 rounded-2xl bg-purple-50 text-purple-600 shadow-xs">
                 <Sparkles className="w-6 h-6" />
@@ -312,9 +356,16 @@ const AdminDashboard = () => {
             {/* Workflow Executions */}
             <Card className="p-5 flex items-center justify-between">
               <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Workflow Runs</span>
-                <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">{overview.totalWorkflowRuns}</h3>
-                <span className="text-[11px] text-slate-500 mt-0.5 block">Multi-agent pipelines</span>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Workflows &amp; Rate</span>
+                <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">
+                  {overview.totalWorkflowRuns}{' '}
+                  <span className="text-xs font-bold text-emerald-700">
+                    ({overview.workflowStats?.successRatePct !== null && overview.workflowStats?.successRatePct !== undefined ? `${overview.workflowStats.successRatePct}%` : '—'})
+                  </span>
+                </h3>
+                <span className="text-[11px] text-slate-500 mt-0.5 block">
+                  {overview.workflowStats?.completed ?? 0} ok • {overview.workflowStats?.failed ?? 0} failed
+                </span>
               </div>
               <div className="p-3 rounded-2xl bg-amber-50 text-amber-600 shadow-xs">
                 <Activity className="w-6 h-6" />
@@ -324,9 +375,13 @@ const AdminDashboard = () => {
             {/* Knowledge Files */}
             <Card className="p-5 flex items-center justify-between">
               <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Knowledge Files</span>
-                <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">{overview.totalFiles}</h3>
-                <span className="text-[11px] text-slate-500 mt-0.5 block">RAG Document embeddings</span>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">RAG / ML / Audits</span>
+                <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">
+                  {(overview.totalFiles || 0) + (overview.totalCareerPredictions || 0) + (overview.totalCodeAnalyses || 0)}
+                </h3>
+                <span className="text-[11px] text-slate-500 mt-0.5 block">
+                  {overview.totalFiles} docs • {overview.totalCareerPredictions || 0} ML • {overview.totalCodeAnalyses || 0} audits
+                </span>
               </div>
               <div className="p-3 rounded-2xl bg-sky-50 text-sky-600 shadow-xs">
                 <Database className="w-6 h-6" />
@@ -405,6 +460,9 @@ const AdminDashboard = () => {
           </div>
         </>
       )}
+
+      {/* AI Feedback & Evaluation Analytics */}
+      {feedbackAnalytics && <AdminFeedbackAnalytics analytics={feedbackAnalytics} />}
 
       {/* User Directory */}
       <Card className="p-6 space-y-4">
@@ -490,9 +548,9 @@ const AdminDashboard = () => {
                       {u.createdAt ? new Date(u.createdAt).toLocaleDateString() : 'N/A'}
                     </td>
                     <td className="py-3.5 px-4 text-right">
-                      {u.id === user?.id || (u.email && u.email.toLowerCase() === adminEmail) ? (
+                      {u.id === user?.id || u.role === 'admin' ? (
                         <span className="text-[10px] font-bold text-slate-400 bg-slate-100 px-2 py-0.5 rounded-md">
-                          Owner
+                          {u.id === user?.id ? 'You' : 'Admin'}
                         </span>
                       ) : (
                         <button

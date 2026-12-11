@@ -1,0 +1,260 @@
+{
+  "roles": {
+    "Java Backend Developer": {
+      "required_skills": [
+        "Java",
+        "Spring Boot",
+        "REST API",
+        "SQL",
+        "PostgreSQL",
+        "Maven",
+        "JUnit",
+        "Git"
+      ],
+      "preferred_skills": [
+        "Microservices",
+        "Docker",
+        "Redis",
+        "Kafka",
+        "Hibernate",
+        "Spring Security",
+        "MySQL"
+      ]
+    },
+    "Full Stack Developer": {
+      "required_skills": [
+        "JavaScript",
+        "React",
+        "Node.js",
+        "Express",
+        "SQL",
+        "HTML",
+        "CSS",
+        "REST API",
+        "Git"
+      ],
+      "preferred_skills": [
+        "TypeScript",
+        "PostgreSQL",
+        "MongoDB",
+        "Tailwind CSS",
+        "Docker",
+        "Next.js",
+        "Redux"
+      ]
+    },
+    "Software Tester": {
+      "required_skills": [
+        "Manual Testing",
+        "Selenium",
+        "Test Cases",
+        "Bug Tracking",
+        "JIRA",
+        "API Testing",
+        "Postman",
+        "SQL"
+      ],
+      "preferred_skills": [
+        "JUnit",
+        "TestNG",
+        "Playwright",
+        "Cypress",
+        "CI/CD",
+        "Automation Testing",
+        "Regression Testing",
+        "Git"
+      ]
+    },
+    "Data Analyst": {
+      "required_skills": [
+        "SQL",
+        "Excel",
+        "Python",
+        "Pandas",
+        "Data Visualization",
+        "Tableau",
+        "Power BI",
+        "Statistics"
+      ],
+      "preferred_skills": [
+        "NumPy",
+        "Data Cleaning",
+        "ETL",
+        "PostgreSQL",
+        "A/B Testing",
+        "Looker",
+        "Reporting"
+      ]
+    },
+    "Python Developer": {
+      "required_skills": [
+        "Python",
+        "Django",
+        "FastAPI",
+        "REST API",
+        "SQL",
+        "PostgreSQL",
+        "Pytest",
+        "Git"
+      ],
+      "preferred_skills": [
+        "Flask",
+        "Docker",
+        "Redis",
+        "Celery",
+        "SQLAlchemy",
+        "AsyncIO",
+        "Linux"
+      ]
+    },
+    "Machine Learning Engineer": {
+      "required_skills": [
+        "Python",
+        "Scikit-learn",
+        "Pandas",
+        "NumPy",
+        "Machine Learning",
+        "Deep Learning",
+        "NLP",
+        "Feature Engineering"
+      ],
+      "preferred_skills": [
+        "PyTorch",
+        "TensorFlow",
+        "FastAPI",
+        "Docker",
+        "MLflow",
+        "SQL",
+        "Statistics"
+      ]
+    },
+    "DevOps Cloud Engineer": {
+      "required_skills": [
+        "Linux",
+        "Docker",
+        "Kubernetes",
+        "CI/CD",
+        "AWS",
+        "Terraform",
+        "Git",
+        "Monitoring"
+      ],
+      "preferred_skills": [
+        "GitHub Actions",
+        "Jenkins",
+        "Prometheus",
+        "Grafana",
+        "Bash",
+        "Nginx",
+        "Ansible"
+      ]
+    },
+    "Frontend React Developer": {
+      "required_skills": [
+        "JavaScript",
+        "TypeScript",
+        "React",
+        "HTML",
+        "CSS",
+        "Tailwind CSS",
+        "REST API",
+        "Git"
+      ],
+      "preferred_skills": [
+        "Next.js",
+        "Redux",
+        "Jest",
+        "Vite",
+        "Accessibility",
+        "Responsive Design",
+        "GraphQL"
+      ]
+    }
+  },
+  "skill_aliases": {
+    "Java": ["java", "core java", "java 17", "java 11", "java 8", "jdk"],
+    "Spring Boot": ["spring boot", "springboot", "spring framework", "spring mvc"],
+    "Spring Security": ["spring security"],
+    "Hibernate": ["hibernate", "jpa", "spring data jpa"],
+    "Maven": ["maven", "gradle"],
+    "JUnit": ["junit", "junit5", "mockito"],
+    "Kafka": ["kafka", "apache kafka"],
+    "Microservices": ["microservices", "microservice architecture"],
+    "JavaScript": ["javascript", "es6", "ecmascript", "js"],
+    "TypeScript": ["typescript", "ts"],
+    "React": ["react", "reactjs", "react.js", "react hooks"],
+    "Next.js": ["next.js", "nextjs"],
+    "Redux": ["redux", "redux toolkit"],
+    "Node.js": ["node.js", "nodejs", "node js"],
+    "Express": ["express", "express.js", "expressjs"],
+    "HTML": ["html", "html5"],
+    "CSS": ["css", "css3", "scss", "sass"],
+    "Tailwind CSS": ["tailwind", "tailwind css", "tailwindcss"],
+    "REST API": ["rest api", "rest apis", "restful api", "restful apis", "restful services"],
+    "GraphQL": ["graphql"],
+    "SQL": ["sql", "t-sql", "pl/sql", "queries"],
+    "PostgreSQL": ["postgresql", "postgres", "neon postgres"],
+    "MySQL": ["mysql"],
+    "MongoDB": ["mongodb", "mongoose"],
+    "Redis": ["redis"],
+    "Git": ["git", "github", "gitlab"],
+    "Docker": ["docker", "containers", "dockerfile"],
+    "Kubernetes": ["kubernetes", "k8s", "helm"],
+    "CI/CD": ["ci/cd", "cicd", "continuous integration", "continuous deployment"],
+    "GitHub Actions": ["github actions"],
+    "Jenkins": ["jenkins"],
+    "AWS": ["aws", "amazon web services", "ec2", "s3", "eks", "lambda"],
+    "Terraform": ["terraform", "infrastructure as code", "iac"],
+    "Linux": ["linux", "ubuntu", "shell scripting"],
+    "Bash": ["bash", "shell"],
+    "Nginx": ["nginx"],
+    "Ansible": ["ansible"],
+    "Monitoring": ["monitoring", "observability", "cloudwatch", "logging"],
+    "Prometheus": ["prometheus"],
+    "Grafana": ["grafana"],
+    "Manual Testing": ["manual testing", "qa testing", "functional testing", "black box testing"],
+    "Automation Testing": ["automation testing", "test automation", "automated testing"],
+    "Regression Testing": ["regression testing", "smoke testing", "sanity testing"],
+    "Selenium": ["selenium", "selenium webdriver"],
+    "Playwright": ["playwright"],
+    "Cypress": ["cypress"],
+    "TestNG": ["testng"],
+    "Test Cases": ["test cases", "test plans", "test scenarios"],
+    "Bug Tracking": ["bug tracking", "defect tracking", "bug reports"],
+    "JIRA": ["jira"],
+    "API Testing": ["api testing", "rest assured", "restassured"],
+    "Postman": ["postman"],
+    "Excel": ["excel", "microsoft excel", "pivot tables", "vlookup"],
+    "Python": ["python", "python3"],
+    "Pandas": ["pandas"],
+    "NumPy": ["numpy"],
+    "Data Visualization": ["data visualization", "dashboards", "kpi reporting", "matplotlib", "seaborn"],
+    "Tableau": ["tableau"],
+    "Power BI": ["power bi", "powerbi", "dax"],
+    "Looker": ["looker"],
+    "Statistics": ["statistics", "statistical analysis", "hypothesis testing", "probability"],
+    "Data Cleaning": ["data cleaning", "data wrangling", "data preprocessing"],
+    "ETL": ["etl", "elt", "data pipeline", "airflow"],
+    "A/B Testing": ["a/b testing", "ab testing", "experimentation"],
+    "Reporting": ["reporting", "business intelligence", "bi"],
+    "Django": ["django", "django rest framework", "drf"],
+    "FastAPI": ["fastapi"],
+    "Flask": ["flask"],
+    "Pytest": ["pytest", "unittest"],
+    "Celery": ["celery"],
+    "SQLAlchemy": ["sqlalchemy"],
+    "AsyncIO": ["asyncio"],
+    "Scikit-learn": ["scikit-learn", "sklearn"],
+    "Machine Learning": ["machine learning", "supervised learning", "classification", "regression"],
+    "Deep Learning": ["deep learning", "neural networks", "cnn", "transformers"],
+    "NLP": ["nlp", "natural language processing", "tf-idf", "tfidf", "tokenization"],
+    "Feature Engineering": ["feature engineering", "feature selection"],
+    "PyTorch": ["pytorch"],
+    "TensorFlow": ["tensorflow", "keras"],
+    "MLflow": ["mlflow", "model registry"],
+    "Jest": ["jest", "vitest", "react testing library"],
+    "Vite": ["vite", "webpack"],
+    "Accessibility": ["accessibility", "wcag", "a11y"],
+    "Responsive Design": ["responsive design", "mobile-first"]
+  }
+}

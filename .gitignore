@@ -1,2 +1,11 @@
 node_modules
 .env
+.env.*
+!.env.example
+dist
+dist-ssr
+*.log
+.backups
+*-backup-*
+__pycache__/
+.venv/

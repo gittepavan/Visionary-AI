@@ -1,22 +1,18 @@
 import React, { useState } from 'react'
-import { X, ShieldCheck, Lock, CreditCard, Sparkles, CheckCircle2, Loader2, ArrowRight } from 'lucide-react'
-import { useAuth, useUser } from '@clerk/clerk-react'
-import axios from 'axios'
+import { X, ShieldCheck, Lock, CreditCard, Sparkles, CheckCircle2, ArrowRight } from 'lucide-react'
+import { useUser } from '@clerk/clerk-react'
 import toast from 'react-hot-toast'
 import Button from './ui/Button'
 
-axios.defaults.baseURL = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && (!import.meta.env.VITE_BASE_URL || import.meta.env.VITE_BASE_URL.includes('localhost'))) ? 'https://visionary-ai-8k4n.onrender.com' : (import.meta.env.VITE_BASE_URL || 'https://visionary-ai-8k4n.onrender.com')
-
-const PaymentModal = ({ isOpen, onClose, onSuccess }) => {
+const PaymentModal = ({ isOpen, onClose }) => {
   const { user } = useUser()
-  const { getToken } = useAuth()
 
   const [cardName, setCardName] = useState(user?.fullName || 'John Doe')
   const [cardNumber, setCardNumber] = useState('')
   const [expiry, setExpiry] = useState('')
   const [cvv, setCvv] = useState('')
   const [loading, setLoading] = useState(false)
-  const [success, setSuccess] = useState(false)
+  const [success] = useState(false)
 
   if (!isOpen) return null
 
@@ -66,27 +62,8 @@ const PaymentModal = ({ isOpen, onClose, onSuccess }) => {
 
     try {
       setLoading(true)
-      const token = await getToken()
-
-      const { data } = await axios.post(
-        '/api/user/upgrade-plan',
-        { plan: 'premium' },
-        { headers: { Authorization: `Bearer ${token}` } }
-      )
-
-      if (data.success) {
-        // Reload Clerk user session so publicMetadata updates
-        if (user?.reload) {
-          await user.reload()
-        }
-        setSuccess(true)
-        toast.success('Payment authorized! Welcome to Pro!')
-        if (onSuccess) onSuccess()
-      } else {
-        toast.error(data.message || 'Payment processing failed')
-      }
-    } catch (error) {
-      toast.error(error.message || 'Payment failed')
+      toast.error('Legacy sandbox checkout is disabled. Please complete payment via verified Razorpay checkout on the Pricing page.')
+      if (onClose) onClose()
     } finally {
       setLoading(false)
     }

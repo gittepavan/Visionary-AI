@@ -1,294 +1,407 @@
 import sql from "../configs/db.js";
-import { callGeminiAI } from "./aiController.js";
-import axios from "axios";
-import { v2 as cloudinary } from "cloudinary";
 import { deductUserCredits } from "../middlewares/auth.js";
+import { sanitizeErrorText } from "./aiController.js";
+import {
+  buildExecutionReport,
+  executeWorkflowPipeline,
+  initializeSteps,
+  validateWorkflowInputs,
+  WorkflowValidationError,
+} from "../services/workflowEngineService.js";
+
+function parsePositiveInt(val) {
+  const n = Number(val);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
 
 export const getWorkflowRuns = async (req, res) => {
-    try {
-        const { userId } = req.auth();
-        const runs = await sql`
-            SELECT r.*, p.name as project_name
-            FROM workflow_runs r
-            LEFT JOIN projects p ON p.id = r.project_id
-            WHERE r.user_id = ${userId}
-            ORDER BY r.created_at DESC
-            LIMIT 50;
-        `;
-        res.json({ success: true, runs });
-    } catch (error) {
-        console.error("getWorkflowRuns error:", error);
-        res.json({ success: false, message: error.message });
-    }
+  try {
+    const { userId } = req.auth();
+    const runs = await sql`
+      SELECT r.*, p.name AS project_name
+      FROM workflow_runs r
+      LEFT JOIN projects p ON p.id = r.project_id
+      WHERE r.user_id = ${userId}
+      ORDER BY r.created_at DESC
+      LIMIT 50
+    `;
+    return res.json({ success: true, runs });
+  } catch (error) {
+    console.error("getWorkflowRuns error:", sanitizeErrorText(error));
+    return res.status(500).json({ success: false, message: "Failed to fetch workflow runs." });
+  }
 };
 
-export const runWorkflow = async (req, res) => {
-    try {
-        const { userId } = req.auth();
-        const { templateId, title, projectId, inputs = {} } = req.body;
-
-        if (!templateId) {
-            return res.json({ success: false, message: "Template ID is required" });
-        }
-
-        const runTitle = title || `Workflow: ${templateId}`;
-
-        // Create run record in 'running' state
-        const [run] = await sql`
-            INSERT INTO workflow_runs (user_id, template_id, title, project_id, status, inputs, outputs)
-            VALUES (${userId}, ${templateId}, ${runTitle}, ${projectId ? parseInt(projectId) : null}, 'running', ${JSON.stringify(inputs)}::jsonb, '{}'::jsonb)
-            RETURNING *;
-        `;
-
-        const stepsExecuted = [];
-
-        try {
-            let outputs = {};
-
-            // ---------------------------------------------------------------
-            // WORKFLOW A: Document to Report
-            // ---------------------------------------------------------------
-            if (templateId === 'document-to-report') {
-                const { fileId, reportType = 'Executive' } = inputs;
-                if (!fileId) throw new Error("Document file is required for Document to Report workflow");
-
-                const [file] = await sql`SELECT id, name, extracted_text FROM files WHERE id = ${fileId} AND user_id = ${userId}`;
-                if (!file || !file.extracted_text) throw new Error("Document text could not be found");
-
-                stepsExecuted.push({ step: 1, name: "Document Text Ingestion", status: "completed" });
-
-                // Step 2: Summary
-                const summaryPrompt = `Provide a concise executive summary (3 paragraphs) of the following document:\n\n${file.extracted_text.slice(0, 7000)}`;
-                const summary = await callGeminiAI({ prompt: summaryPrompt, temperature: 0.3, maxTokens: 800 });
-                stepsExecuted.push({ step: 2, name: "Executive Summarization", status: "completed" });
-
-                // Step 3: Structured Report
-                const reportPrompt = `System: You are a Principal Research Analyst.
-Generate an extensive ${reportType} Report based on the following document excerpts and summary.
-Structure:
-# ${file.name} — ${reportType} Analytical Report
-## 1. Problem Statement & Background
-## 2. Methodology & Findings
-## 3. Critical Risks & Strategic Opportunities
-## 4. Key Recommendations & Action Plan
-
-Document Summary:
-${summary}
-
-Document Excerpt:
-${file.extracted_text.slice(0, 6000)}`;
-
-                const report = await callGeminiAI({ prompt: reportPrompt, temperature: 0.4, maxTokens: 1600 });
-                stepsExecuted.push({ step: 3, name: "Structured Report Synthesis", status: "completed" });
-
-                // Step 4: Save to creations
-                const [creation] = await sql`
-                    INSERT INTO creations (user_id, project_id, prompt, content, type, title)
-                    VALUES (${userId}, ${projectId ? parseInt(projectId) : null}, ${`Workflow Report from "${file.name}"`}, ${report}, 'article', ${`Report: ${file.name}`})
-                    RETURNING id;
-                `;
-                stepsExecuted.push({ step: 4, name: "Workspace Archival", status: "completed", creationId: creation.id });
-
-                outputs = {
-                    summary,
-                    report,
-                    creationId: creation.id,
-                    steps: stepsExecuted
-                };
-            }
-
-            // ---------------------------------------------------------------
-            // WORKFLOW B: Resume to Learning Plan
-            // ---------------------------------------------------------------
-            else if (templateId === 'resume-to-learning-plan') {
-                const { resumeText, jobDescription, targetRole } = inputs;
-                if (!resumeText || !jobDescription) throw new Error("Resume text and Job Description are required");
-
-                stepsExecuted.push({ step: 1, name: "Resume & JD Parsing", status: "completed" });
-
-                // Step 2: Skill Gap Analysis
-                const gapPrompt = `Identify the top 5 missing skills between this resume and this job description:
-Resume: ${resumeText.slice(0, 5000)}
-Job Description: ${jobDescription.slice(0, 5000)}
-Return a bullet list of gaps and an overall readiness evaluation.`;
-
-                const gaps = await callGeminiAI({ prompt: gapPrompt, temperature: 0.2, maxTokens: 800 });
-                stepsExecuted.push({ step: 2, name: "ATS Gap Analysis", status: "completed" });
-
-                // Step 3: Learning Plan
-                const planPrompt = `System: You are an engineering mentor.
-Based on the following identified skill gaps for a "${targetRole || 'Target Role'}", build an 8-week accelerated mastery roadmap.
-Skill Gaps:
-${gaps}
-
-Include weekly objectives, hands-on project milestones, and a self-assessment checklist.`;
-
-                const roadmap = await callGeminiAI({ prompt: planPrompt, temperature: 0.3, maxTokens: 1400 });
-                stepsExecuted.push({ step: 3, name: "Accelerated Roadmap Generation", status: "completed" });
-
-                // Step 4: Save to career tracker
-                const [saved] = await sql`
-                    INSERT INTO career_tracker (user_id, type, title, status, data)
-                    VALUES (${userId}, 'roadmap', ${`Workflow Roadmap: ${targetRole || 'Target Role'}`}, 'active', ${JSON.stringify({ gaps, roadmap, targetRole })}::jsonb)
-                    RETURNING id;
-                `;
-                stepsExecuted.push({ step: 4, name: "Career Tracker Save", status: "completed", trackerId: saved.id });
-
-                outputs = { gaps, roadmap, trackerId: saved.id, steps: stepsExecuted };
-            }
-
-            // ---------------------------------------------------------------
-            // WORKFLOW C: Code Review to Tests
-            // ---------------------------------------------------------------
-            else if (templateId === 'code-review-to-tests') {
-                const { code, language = 'JavaScript' } = inputs;
-                if (!code) throw new Error("Source code is required");
-
-                stepsExecuted.push({ step: 1, name: "Code Ingestion & Syntax Check", status: "completed" });
-
-                // Step 2: Code Review & Bug Analysis
-                const reviewPrompt = `System: You are a Principal Software Architect.
-Perform a thorough code review of the following ${language} code:
-${code.slice(0, 5000)}
-
-Cover:
-1. Architectural quality & best practices
-2. Potential bugs, edge cases, and security vulnerabilities
-3. Time & space complexity
-4. Recommended refactored code`;
-
-                const review = await callGeminiAI({ prompt: reviewPrompt, temperature: 0.2, maxTokens: 1200 });
-                stepsExecuted.push({ step: 2, name: "Architecture & Security Review", status: "completed" });
-
-                // Step 3: Generate Unit Tests
-                const testPrompt = `System: You are an expert automated testing engineer.
-Write a comprehensive unit test suite (using popular framework for ${language}) for the following code and edge cases:
-Original Code:
-${code.slice(0, 4000)}
-
-Review Findings:
-${review.slice(0, 2000)}
-
-Provide clean, runnable test cases with clear assertions.`;
-
-                const unitTests = await callGeminiAI({ prompt: testPrompt, temperature: 0.2, maxTokens: 1200 });
-                stepsExecuted.push({ step: 3, name: "Unit Test Suite Synthesis", status: "completed" });
-
-                const combinedOutput = `## Code Review & Security Analysis\n\n${review}\n\n---\n\n## Automated Unit Test Suite\n\n${unitTests}`;
-                const [creation] = await sql`
-                    INSERT INTO creations (user_id, project_id, prompt, content, type, title)
-                    VALUES (${userId}, ${projectId ? parseInt(projectId) : null}, ${`Code Review & Tests (${language})`}, ${combinedOutput}, 'quick-code', ${`Code Review: ${language}`})
-                    RETURNING id;
-                `;
-                stepsExecuted.push({ step: 4, name: "Workspace Save", status: "completed", creationId: creation.id });
-
-                outputs = { review, unitTests, creationId: creation.id, steps: stepsExecuted };
-            }
-
-            // ---------------------------------------------------------------
-            // WORKFLOW D: Research to Visual Content
-            // ---------------------------------------------------------------
-            else if (templateId === 'research-to-visual-content') {
-                const { topic, audience = 'General Tech' } = inputs;
-                if (!topic) throw new Error("Research topic or notes are required");
-
-                stepsExecuted.push({ step: 1, name: "Research Topic Synthesis", status: "completed" });
-
-                // Step 2: Article Draft
-                const articlePrompt = `Write a compelling, structured tech article on "${topic}" for an audience of "${audience}". Include catchy subheadings, key industry statistics, and future trends.`;
-                const article = await callGeminiAI({ prompt: articlePrompt, temperature: 0.6, maxTokens: 1000 });
-                stepsExecuted.push({ step: 2, name: "Article Draft Synthesis", status: "completed" });
-
-                // Step 3: Synthesize Visual Prompt
-                const visualPromptGen = `Based on the following article about "${topic}", create a concise, visually rich 1-sentence prompt for an AI image generator (e.g. photorealistic, 8k, vibrant lighting, modern editorial style):\n\n${article.slice(0, 1500)}`;
-                const imagePrompt = (await callGeminiAI({ prompt: visualPromptGen, temperature: 0.7, maxTokens: 150 })).replace(/["\n]/g, '').trim();
-                stepsExecuted.push({ step: 3, name: "Visual Asset Prompt Engineering", status: "completed", prompt: imagePrompt });
-
-                // Step 4: Generate Image Asset
-                let imageUrl = "";
-                try {
-                    const seed = Math.floor(Math.random() * 1000000);
-                    const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(imagePrompt)}?width=1024&height=576&nologo=true&seed=${seed}`;
-                    const uploadRes = await cloudinary.uploader.upload(pollinationsUrl, { folder: 'quickai_creations' });
-                    imageUrl = uploadRes.secure_url;
-                } catch (e) {
-                    imageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(imagePrompt)}?width=1024&height=576&nologo=true`;
-                }
-                stepsExecuted.push({ step: 4, name: "AI Visual Asset Generation", status: "completed", imageUrl });
-
-                // Step 5: Save outputs
-                const [creation] = await sql`
-                    INSERT INTO creations (user_id, project_id, prompt, content, type, title)
-                    VALUES (${userId}, ${projectId ? parseInt(projectId) : null}, ${topic}, ${article}, 'article', ${`Article: ${topic.slice(0, 50)}`})
-                    RETURNING id;
-                `;
-                const [imgCreation] = await sql`
-                    INSERT INTO creations (user_id, project_id, prompt, content, type, title)
-                    VALUES (${userId}, ${projectId ? parseInt(projectId) : null}, ${imagePrompt}, ${imageUrl}, 'image', ${`Visual: ${topic.slice(0, 50)}`})
-                    RETURNING id;
-                `;
-                stepsExecuted.push({ step: 5, name: "Workspace Save", status: "completed" });
-
-                outputs = { article, imagePrompt, imageUrl, articleId: creation.id, imageId: imgCreation.id, steps: stepsExecuted };
-            } else {
-                throw new Error(`Unsupported workflow template: ${templateId}`);
-            }
-
-            // Mark Run as Completed
-            const [completedRun] = await sql`
-                UPDATE workflow_runs
-                SET status = 'completed',
-                    outputs = ${JSON.stringify(outputs)}::jsonb,
-                    completed_at = CURRENT_TIMESTAMP
-                WHERE id = ${run.id}
-                RETURNING *;
-            `;
-
-            await sql`
-                INSERT INTO usage_events (user_id, module, operation, metadata)
-                VALUES (${userId}, 'workflow_automation', 'run_workflow', ${JSON.stringify({ templateId, runId: run.id })})
-            `;
-
-            const remainingCredits = await deductUserCredits(userId, 3);
-
-            res.json({ success: true, run: completedRun, outputs, credits: remainingCredits });
-        } catch (err) {
-            console.error("Workflow execution error:", err.message);
-            await sql`
-                UPDATE workflow_runs
-                SET status = 'failed',
-                    error_message = ${err.message},
-                    completed_at = CURRENT_TIMESTAMP
-                WHERE id = ${run.id};
-            `;
-            res.json({ success: false, message: err.message, runId: run.id });
-        }
-    } catch (error) {
-        console.error("runWorkflow error:", error);
-        res.json({ success: false, message: error.message });
+export const getWorkflowRunById = async (req, res) => {
+  try {
+    const { userId } = req.auth();
+    const runId = parsePositiveInt(req.params.id);
+    if (!runId) {
+      return res.status(400).json({ success: false, message: "Invalid workflow run ID." });
     }
+
+    const [run] = await sql`
+      SELECT r.*, p.name AS project_name
+      FROM workflow_runs r
+      LEFT JOIN projects p ON p.id = r.project_id
+      WHERE r.id = ${runId} AND r.user_id = ${userId}
+    `;
+
+    if (!run) {
+      return res.status(404).json({ success: false, message: "Workflow run not found." });
+    }
+
+    return res.json({ success: true, run });
+  } catch (error) {
+    console.error("getWorkflowRunById error:", sanitizeErrorText(error));
+    return res.status(500).json({ success: false, message: "Failed to fetch workflow run." });
+  }
+};
+
+export const runWorkflow = async (req, res, _next, deps = {}) => {
+  try {
+    const { userId } = req.auth();
+    const { templateId, title, projectId, inputs = {} } = req.body || {};
+
+    if (!templateId || typeof templateId !== "string") {
+      return res.status(400).json({ success: false, message: "Template ID is required." });
+    }
+
+    let validatedInputs;
+    try {
+      validatedInputs = validateWorkflowInputs(templateId, inputs);
+    } catch (valErr) {
+      return res.status(400).json({
+        success: false,
+        message: valErr instanceof WorkflowValidationError ? valErr.message : "Invalid workflow inputs.",
+      });
+    }
+
+    let cleanProjectId = null;
+    if (projectId !== undefined && projectId !== null && projectId !== "") {
+      cleanProjectId = parsePositiveInt(projectId);
+      if (!cleanProjectId) {
+        return res.status(400).json({ success: false, message: "Invalid projectId." });
+      }
+      const [ownedProj] = await sql`
+        SELECT id FROM projects WHERE id = ${cleanProjectId} AND user_id = ${userId}
+      `;
+      if (!ownedProj) {
+        return res.status(404).json({ success: false, message: "Target project not found or access denied." });
+      }
+    }
+
+    const runTitle = String(title || `Workflow: ${templateId}`).trim().slice(0, 200);
+    const initialSteps = initializeSteps(templateId);
+    const startedAt = new Date().toISOString();
+
+    const [run] = await sql`
+      INSERT INTO workflow_runs (
+        user_id,
+        template_id,
+        title,
+        project_id,
+        status,
+        inputs,
+        outputs,
+        steps,
+        started_at
+      )
+      VALUES (
+        ${userId},
+        ${templateId},
+        ${runTitle},
+        ${cleanProjectId},
+        'running',
+        ${JSON.stringify(validatedInputs)}::jsonb,
+        '{}'::jsonb,
+        ${JSON.stringify(initialSteps)}::jsonb,
+        ${startedAt}
+      )
+      RETURNING *
+    `;
+
+    const result = await executeWorkflowPipeline({
+      runId: run.id,
+      templateId,
+      title: runTitle,
+      userId,
+      projectId: cleanProjectId,
+      inputs: validatedInputs,
+      existingSteps: initialSteps,
+      existingOutputs: {},
+      resumeFromStep: 1,
+      retryCount: 0,
+      startedAt,
+      deps,
+    });
+
+    const [updatedRun] = await sql`
+      UPDATE workflow_runs
+      SET status = ${result.status},
+          steps = ${JSON.stringify(result.steps)}::jsonb,
+          outputs = ${JSON.stringify(result.outputs)}::jsonb,
+          duration_ms = ${result.durationMs},
+          failed_step = ${result.failedStep},
+          error_message = ${result.errorMessage},
+          execution_report = ${JSON.stringify(result.executionReport)}::jsonb,
+          completed_at = CURRENT_TIMESTAMP
+      WHERE id = ${run.id}
+      RETURNING *
+    `;
+
+    await sql`
+      INSERT INTO usage_events (user_id, module, operation, status, metadata)
+      VALUES (
+        ${userId},
+        'workflow_automation',
+        'run_workflow',
+        ${result.success ? "success" : "failed"},
+        ${JSON.stringify({
+          templateId,
+          runId: run.id,
+          durationMs: result.durationMs,
+          failedStep: result.failedStep,
+          creditsUsed: result.success ? 3 : 0,
+        })}::jsonb
+      )
+    `;
+
+    if (result.success) {
+      const remainingCredits = await deductUserCredits(userId, 3);
+      return res.json({
+        success: true,
+        run: updatedRun,
+        outputs: result.outputs,
+        steps: result.steps,
+        durationMs: result.durationMs,
+        executionReport: result.executionReport,
+        credits: remainingCredits,
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: result.errorMessage || "Workflow execution failed.",
+      runId: updatedRun.id,
+      run: updatedRun,
+      outputs: result.outputs,
+      steps: result.steps,
+      failedStep: result.failedStep,
+      durationMs: result.durationMs,
+      executionReport: result.executionReport,
+    });
+  } catch (error) {
+    console.error("runWorkflow error:", sanitizeErrorText(error));
+    return res.status(500).json({
+      success: false,
+      message: "Failed to execute workflow.",
+    });
+  }
+};
+
+export const retryWorkflowRun = async (req, res, _next, deps = {}) => {
+  try {
+    const { userId } = req.auth();
+    const runId = parsePositiveInt(req.params.id);
+    if (!runId) {
+      return res.status(400).json({ success: false, message: "Invalid workflow run ID." });
+    }
+
+    const [existingRun] = await sql`
+      SELECT * FROM workflow_runs WHERE id = ${runId} AND user_id = ${userId}
+    `;
+
+    if (!existingRun) {
+      return res.status(404).json({ success: false, message: "Workflow run not found." });
+    }
+
+    if (existingRun.status !== "failed") {
+      return res.status(400).json({
+        success: false,
+        message: `Only failed workflow runs can be retried (current status: ${existingRun.status}).`,
+      });
+    }
+
+    let validatedInputs;
+    try {
+      validatedInputs = validateWorkflowInputs(existingRun.template_id, existingRun.inputs);
+    } catch (valErr) {
+      return res.status(400).json({
+        success: false,
+        message: valErr instanceof WorkflowValidationError ? valErr.message : "Stored workflow inputs are invalid.",
+      });
+    }
+
+    const priorSteps = Array.isArray(existingRun.steps) && existingRun.steps.length > 0
+      ? existingRun.steps
+      : initializeSteps(existingRun.template_id);
+    const failedStepObj = priorSteps.find((s) => s.status === "failed");
+    const resumeFromStep = existingRun.failed_step || failedStepObj?.step || 1;
+    const nextRetryCount = (existingRun.retry_count || 0) + 1;
+
+    await sql`
+      UPDATE workflow_runs
+      SET status = 'running', retry_count = ${nextRetryCount}
+      WHERE id = ${runId} AND user_id = ${userId}
+    `;
+
+    const result = await executeWorkflowPipeline({
+      runId: existingRun.id,
+      templateId: existingRun.template_id,
+      title: existingRun.title,
+      userId,
+      projectId: existingRun.project_id,
+      inputs: validatedInputs,
+      existingSteps: priorSteps,
+      existingOutputs: existingRun.outputs || {},
+      resumeFromStep,
+      retryCount: nextRetryCount,
+      startedAt: existingRun.started_at || existingRun.created_at,
+      deps,
+    });
+
+    const [updatedRun] = await sql`
+      UPDATE workflow_runs
+      SET status = ${result.status},
+          steps = ${JSON.stringify(result.steps)}::jsonb,
+          outputs = ${JSON.stringify(result.outputs)}::jsonb,
+          duration_ms = ${result.durationMs},
+          failed_step = ${result.failedStep},
+          error_message = ${result.errorMessage},
+          execution_report = ${JSON.stringify(result.executionReport)}::jsonb,
+          retry_count = ${nextRetryCount},
+          completed_at = CURRENT_TIMESTAMP
+      WHERE id = ${existingRun.id}
+      RETURNING *
+    `;
+
+    await sql`
+      INSERT INTO usage_events (user_id, module, operation, status, metadata)
+      VALUES (
+        ${userId},
+        'workflow_automation',
+        'retry_workflow',
+        ${result.success ? "success" : "failed"},
+        ${JSON.stringify({
+          templateId: existingRun.template_id,
+          runId: existingRun.id,
+          resumedFromStep: resumeFromStep,
+          retryCount: nextRetryCount,
+          durationMs: result.durationMs,
+          creditsUsed: result.success ? 3 : 0,
+        })}::jsonb
+      )
+    `;
+
+    if (result.success) {
+      const remainingCredits = await deductUserCredits(userId, 3);
+      return res.json({
+        success: true,
+        run: updatedRun,
+        outputs: result.outputs,
+        steps: result.steps,
+        durationMs: result.durationMs,
+        executionReport: result.executionReport,
+        resumedFromStep: resumeFromStep,
+        credits: remainingCredits,
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: result.errorMessage || "Workflow retry failed.",
+      run: updatedRun,
+      outputs: result.outputs,
+      steps: result.steps,
+      failedStep: result.failedStep,
+      durationMs: result.durationMs,
+      executionReport: result.executionReport,
+    });
+  } catch (error) {
+    console.error("retryWorkflowRun error:", sanitizeErrorText(error));
+    return res.status(500).json({ success: false, message: "Failed to retry workflow run." });
+  }
 };
 
 export const cancelWorkflowRun = async (req, res) => {
-    try {
-        const { userId } = req.auth();
-        const { id } = req.params;
-
-        const [cancelled] = await sql`
-            UPDATE workflow_runs
-            SET status = 'cancelled',
-                completed_at = CURRENT_TIMESTAMP
-            WHERE id = ${id} AND user_id = ${userId} AND status = 'running'
-            RETURNING *;
-        `;
-
-        if (!cancelled) {
-            return res.json({ success: false, message: "Run not found, not owned by user, or not in running state" });
-        }
-
-        res.json({ success: true, message: "Workflow run cancelled" });
-    } catch (error) {
-        console.error("cancelWorkflowRun error:", error);
-        res.json({ success: false, message: error.message });
+  try {
+    const { userId } = req.auth();
+    const runId = parsePositiveInt(req.params.id);
+    if (!runId) {
+      return res.status(400).json({ success: false, message: "Invalid workflow run ID." });
     }
+
+    const [existing] = await sql`
+      SELECT * FROM workflow_runs WHERE id = ${runId} AND user_id = ${userId} AND status = 'running'
+    `;
+
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: "Run not found, not owned by user, or not in running state.",
+      });
+    }
+
+    const steps = (Array.isArray(existing.steps) ? existing.steps : []).map((s) =>
+      s.status === "running" || s.status === "pending"
+        ? { ...s, status: "skipped", error: "Cancelled by user" }
+        : s
+    );
+    const completedAt = new Date().toISOString();
+    const executionReport = buildExecutionReport({
+      runId: existing.id,
+      templateId: existing.template_id,
+      title: existing.title,
+      status: "cancelled",
+      startedAt: existing.started_at || existing.created_at,
+      completedAt,
+      totalDurationMs: existing.duration_ms || 0,
+      steps,
+      outputs: existing.outputs || {},
+      retryCount: existing.retry_count || 0,
+      errorMessage: "Cancelled by user",
+    });
+
+    const [cancelled] = await sql`
+      UPDATE workflow_runs
+      SET status = 'cancelled',
+          steps = ${JSON.stringify(steps)}::jsonb,
+          execution_report = ${JSON.stringify(executionReport)}::jsonb,
+          error_message = 'Cancelled by user',
+          completed_at = CURRENT_TIMESTAMP
+      WHERE id = ${runId} AND user_id = ${userId} AND status = 'running'
+      RETURNING *
+    `;
+
+    return res.json({ success: true, message: "Workflow run cancelled.", run: cancelled });
+  } catch (error) {
+    console.error("cancelWorkflowRun error:", sanitizeErrorText(error));
+    return res.status(500).json({ success: false, message: "Failed to cancel workflow run." });
+  }
+};
+
+export const deleteWorkflowRun = async (req, res) => {
+  try {
+    const { userId } = req.auth();
+    const runId = parsePositiveInt(req.params.id);
+    if (!runId) {
+      return res.status(400).json({ success: false, message: "Invalid workflow run ID." });
+    }
+
+    const deleted = await sql`
+      DELETE FROM workflow_runs
+      WHERE id = ${runId} AND user_id = ${userId}
+      RETURNING id
+    `;
+
+    if (deleted.length === 0) {
+      return res.status(404).json({ success: false, message: "Workflow run not found." });
+    }
+
+    return res.json({ success: true, deletedId: deleted[0].id });
+  } catch (error) {
+    console.error("deleteWorkflowRun error:", sanitizeErrorText(error));
+    return res.status(500).json({ success: false, message: "Failed to delete workflow run." });
+  }
 };

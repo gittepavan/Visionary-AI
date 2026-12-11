@@ -69,11 +69,21 @@ async function runTests() {
     let aiContent = "";
     try {
         const apiKey = process.env.GEMINI_API_KEY;
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`;
-        const { data } = await axios.post(url, {
-            contents: [{ parts: [{ text: "Write a 1-sentence slogan for Visionary.ai" }] }],
-            generationConfig: { maxOutputTokens: 60 }
-        });
+        const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+        const { data } = await axios.post(
+            url,
+            {
+                contents: [{ parts: [{ text: "Write a 1-sentence slogan for Visionary.ai" }] }],
+                generationConfig: { maxOutputTokens: 60 }
+            },
+            {
+                headers: {
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": apiKey
+                }
+            }
+        );
         aiContent = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
         if (aiContent) {
             console.log("✅ [5/10] Gemini AI: Text generation verified -> \"" + aiContent.slice(0, 50) + "...\"");

@@ -120,23 +120,8 @@ export const deleteUserCreation = async (req, res) => {
 };
 
 export const upgradeUserPlan = async (req, res) => {
-  try {
-    const { userId } = req.auth();
-    const { plan = 'premium' } = req.body;
-
-    const { clerkClient } = await import('@clerk/express');
-    await clerkClient.users.updateUserMetadata(userId, {
-      publicMetadata: { plan },
-      privateMetadata: { plan }
-    });
-
-    res.json({
-      success: true,
-      message: plan === 'premium' ? "Successfully upgraded to Premium Plan!" : "Plan updated to Free",
-      plan
-    });
-  } catch (error) {
-    console.error("Upgrade plan error:", error);
-    res.json({ success: false, message: error.message || "Failed to update plan" });
-  }
+  return res.status(403).json({
+    success: false,
+    message: "Direct plan upgrades are disabled. Paid plans are only granted via verified Razorpay payment or authorized admin action."
+  });
 };

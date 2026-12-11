@@ -17,14 +17,13 @@ import {
   X,
   FolderPlus
 } from 'lucide-react'
-import axios from 'axios'
+import api from '../utils/api'
 import { useAuth } from '@clerk/clerk-react'
 import toast from 'react-hot-toast'
 import { MarkdownRenderer } from '../components/MarkdownRenderer'
+import AiFeedbackWidget from '../components/AiFeedbackWidget'
 import { exportToPdf } from '../utils/exportPdf'
 import { Card, Button, Badge } from '../components/ui'
-
-axios.defaults.baseURL = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && (!import.meta.env.VITE_BASE_URL || import.meta.env.VITE_BASE_URL.includes('localhost'))) ? 'https://visionary-ai-8k4n.onrender.com' : (import.meta.env.VITE_BASE_URL || 'https://visionary-ai-8k4n.onrender.com')
 
 const writingModes = [
   { id: 'article', label: 'Article' },
@@ -62,6 +61,7 @@ const WriteArticle = () => {
 
   const [loading, setLoading] = useState(false)
   const [content, setContent] = useState('')
+  const [creationId, setCreationId] = useState(null)
   const [isEditing, setIsEditing] = useState(false)
   const [copied, setCopied] = useState(false)
   const [showNewProjectModal, setShowNewProjectModal] = useState(false)
@@ -75,7 +75,7 @@ const WriteArticle = () => {
     try {
       setCreatingProject(true)
       const token = await getToken()
-      const { data } = await axios.post(
+      const { data } = await api.post(
         '/api/workspace/projects',
         {
           name: newProjectName.trim(),
@@ -105,7 +105,7 @@ const WriteArticle = () => {
     const fetchProjects = async () => {
       try {
         const token = await getToken()
-        const { data } = await axios.get('/api/workspace/projects', {
+        const { data } = await api.get('/api/workspace/projects', {
           headers: { Authorization: `Bearer ${token}` }
         })
         if (data.success) setProjects(data.projects || [])
@@ -128,7 +128,7 @@ const WriteArticle = () => {
       setLoading(true)
       const token = await getToken()
 
-      const { data } = await axios.post(
+      const { data } = await api.post(
         '/api/ai/generate-article',
         {
           prompt: topic.trim(),
@@ -146,6 +146,7 @@ const WriteArticle = () => {
 
       if (data.success) {
         setContent(data.content)
+        setCreationId(data.creationId || null)
         setIsEditing(false)
         toast.success('Written draft generated!')
       } else {
@@ -459,7 +460,19 @@ const WriteArticle = () => {
                     className="w-full p-3 font-mono text-xs sm:text-sm text-slate-800 bg-slate-50/50 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-primary/20"
                   />
                 ) : (
-                  <MarkdownRenderer content={content} />
+                  <div className="space-y-4">
+                    <MarkdownRenderer content={content} />
+                    <AiFeedbackWidget
+                      module="content_generation"
+                      responseId={creationId ? `creation:${creationId}` : `article:${mode}:${content.length}`}
+                      metadata={{ taskType: mode, language: 'English' }}
+                      evaluationPayload={{
+                        prompt: topic,
+                        responseText: content,
+                        context: {},
+                      }}
+                    />
+                  </div>
                 )
               ) : (
                 <div className="flex flex-col items-center justify-center py-24 text-slate-400 text-center space-y-2">

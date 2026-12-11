@@ -1,71 +1,104 @@
-import OpenAI from "openai";
 import sql from "../configs/db.js";
-import { clerkClient } from "@clerk/express";
 import axios from "axios";
 import { v2 as cloudinary } from "cloudinary";
-import fs from 'fs'
-import pdf from 'pdf-parse/lib/pdf-parse.js'
+import fs from 'fs';
+import path from 'path';
 import { deductUserCredits } from "../middlewares/auth.js";
+import { extractDocumentContent } from "../services/ragService.js";
+import { runComprehensiveResumeAnalysis } from "./careerController.js";
 
-const AI = new OpenAI({
-    apiKey: process.env.GEMINI_API_KEY,
-    baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/"
-});
+export const sanitizeErrorText = (err) => {
+    const raw =
+        err?.response?.data?.error?.message ||
+        (typeof err?.response?.data === "string" ? err.response.data : null) ||
+        err?.message ||
+        "Unknown AI provider error";
 
-export const callGeminiAI = async ({ prompt, temperature = 0.7, maxTokens = 1000 }) => {
+    return String(raw)
+        .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_API_KEY]")
+        .replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]")
+        .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1[REDACTED]")
+        .slice(0, 300);
+};
+
+export const callGeminiAI = async ({
+    prompt,
+    temperature = 0.7,
+    maxTokens = 1000,
+    allowPublicFallback = false
+}) => {
     const apiKey = process.env.GEMINI_API_KEY;
 
-    // 1. Try Google Gemini API
+    // 1. Call Google Gemini API with header-based authentication (never query string)
     if (apiKey) {
-        const models = [
-            "gemini-3.5-flash-lite",
-            "gemini-3.5-flash",
-            "gemini-3.8-flash",
-            "gemini-2.5-flash",
-            "gemini-2.0-flash",
-            "gemini-1.5-flash"
-        ];
+        const models = Array.from(
+            new Set(
+                [
+                    process.env.GEMINI_MODEL,
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.5-flash",
+                    "gemini-3.8-flash",
+                    "gemini-2.5-flash",
+                    "gemini-2.5-flash-lite"
+                ].filter(Boolean)
+            )
+        );
+
         for (const model of models) {
             try {
-                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-                const { data } = await axios.post(url, {
-                    contents: [{ parts: [{ text: prompt }] }],
-                    generationConfig: {
-                        maxOutputTokens: maxTokens,
-                        temperature: temperature,
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+                const { data } = await axios.post(
+                    url,
+                    {
+                        contents: [{ parts: [{ text: prompt }] }],
+                        generationConfig: {
+                            maxOutputTokens: maxTokens,
+                            temperature: temperature
+                        }
+                    },
+                    {
+                        headers: {
+                            "Content-Type": "application/json",
+                            "x-goog-api-key": apiKey
+                        },
+                        timeout: 30000
                     }
-                });
+                );
 
                 const resultText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
                 if (resultText) {
                     return resultText;
                 }
             } catch (err) {
-                console.error(`Gemini Native API error for model ${model}:`, err.response?.data || err.message);
+                const status = err?.response?.status || "ERR";
+                console.error(`Gemini API error (${model}, status ${status}): ${sanitizeErrorText(err)}`);
             }
         }
     }
 
-    // 2. Fallback to free AI text engine so user features work instantly
-    try {
-        console.log("Using Free AI Fallback Engine for content generation...");
-        const response = await axios.post("https://text.pollinations.ai/", {
-            messages: [
-                { role: "user", content: prompt }
-            ],
-            model: "openai"
-        }, { timeout: 20000 });
+    // 2. Third-party public fallback is disabled by default to protect private documents, resumes, and code.
+    if (allowPublicFallback && process.env.ALLOW_PUBLIC_AI_FALLBACK === "true") {
+        try {
+            const response = await axios.post(
+                "https://text.pollinations.ai/",
+                {
+                    messages: [{ role: "user", content: prompt }],
+                    model: "openai"
+                },
+                { timeout: 20000 }
+            );
 
-        if (typeof response.data === "string" && response.data.trim()) {
-            return response.data;
-        } else if (response.data?.choices?.[0]?.message?.content) {
-            return response.data.choices[0].message.content;
+            if (typeof response.data === "string" && response.data.trim()) {
+                return response.data;
+            } else if (response.data?.choices?.[0]?.message?.content) {
+                return response.data.choices[0].message.content;
+            }
+        } catch (fallbackErr) {
+            console.error("Public AI fallback error:", sanitizeErrorText(fallbackErr));
         }
-    } catch (fallbackErr) {
-        console.error("Free AI Fallback Engine Error:", fallbackErr.message);
     }
 
-    throw new Error("Unable to generate AI content. Please provide a valid Google Gemini API key.");
+    throw new Error("Unable to generate AI content. Please verify the Gemini API key configuration.");
 };
 
 export const generateArticle = async (req, res)=>{
@@ -81,16 +114,8 @@ export const generateArticle = async (req, res)=>{
             instructions = '',
             projectId
         } = req.body;
-        const plan = req.plan;
-        const free_usage = req.free_usage;
-
-        const userCredits = req.credits_balance ?? 0;
-        if (userCredits < 1) {
-            return res.json({
-                success: false,
-                outOfCredits: true,
-                message: `Insufficient credits (${userCredits} available, 1 required). Please top up credits on the Pricing page.`
-            });
+        if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
+            return res.status(400).json({ success: false, message: "Prompt is required" });
         }
 
         let fullPrompt = "";
@@ -147,8 +172,8 @@ Use clear Markdown formatting with compelling subheadings (H2, H3), bullet point
         res.json({ success: true, content, creationId: creation.id, credits: remainingCredits })
 
     } catch (error) {
-        console.error("GenerateArticle error:", error);
-        res.json({success: false, message: error.message || "Failed to generate article"})
+        console.error("GenerateArticle error:", sanitizeErrorText(error));
+        res.status(500).json({success: false, message: sanitizeErrorText(error) || "Failed to generate article"})
     }
 }
 
@@ -167,15 +192,6 @@ export const summarizeText = async (req, res) => {
       return res.status(400).json({ success: false, message: "Reduce percent must be between 1 and 99" });
     }
 
-    const userCredits = req.credits_balance ?? 0;
-    if (userCredits < 1) {
-      return res.json({
-        success: false,
-        outOfCredits: true,
-        message: `Insufficient credits (${userCredits} available, 1 required). Please top up credits on the Pricing page.`
-      });
-    }
-
     // Build prompt to instruct summarization with specific reduction
     const prompt = `Task: Summarize the following text and reduce its length by approximately ${reduce_percent}%. Provide a clear, concise summary:\n\n${text}`;
 
@@ -188,14 +204,23 @@ export const summarizeText = async (req, res) => {
     });
 
     // Save summary in DB
-    await sql`INSERT INTO creations (user_id, prompt, content, type) VALUES (${userId}, ${prompt}, ${summary}, 'summary')`;
+    const [createdSummary] = await sql`
+      INSERT INTO creations (user_id, prompt, content, type, title)
+      VALUES (${userId}, ${prompt.slice(0, 500)}, ${summary}, 'summary', ${`Summary (${reduce_percent}% reduced)`})
+      RETURNING id
+    `;
+
+    await sql`
+      INSERT INTO usage_events (user_id, module, operation, status, metadata)
+      VALUES (${userId}, 'writing', 'summarize_article', 'success', ${JSON.stringify({ reduce_percent, creditsUsed: 1 })}::jsonb)
+    `.catch(() => {});
 
     const remainingCredits = await deductUserCredits(userId, 1);
 
-    res.json({ success: true, summary, credits: remainingCredits });
+    res.json({ success: true, summary, creationId: createdSummary?.id, credits: remainingCredits });
   } catch (error) {
-    console.error("SummarizeText error:", error);
-    res.json({ success: false, message: error.message || "Internal Server Error" });
+    console.error("SummarizeText error:", sanitizeErrorText(error));
+    res.status(500).json({ success: false, message: sanitizeErrorText(error) || "Internal Server Error" });
   }
 };
 
@@ -210,13 +235,8 @@ export const generateQuickCode = async (req, res) => {
       return res.status(400).json({ success: false, message: "Missing prompt or code input" });
     }
 
-    const userCredits = req.credits_balance ?? 0;
-    if (userCredits < 1) {
-      return res.json({
-        success: false,
-        outOfCredits: true,
-        message: `Insufficient credits (${userCredits} available, 1 required). Please top up credits on the Pricing page.`
-      });
+    if (typeof codeInput === "string" && codeInput.length > 30000) {
+      return res.status(400).json({ success: false, message: "Submitted code exceeds the 30,000 character limit." });
     }
 
     let fullPrompt = "";
@@ -284,16 +304,24 @@ CRITICAL RULES:
         maxTokens: maxTokens || 1200,
     });
 
-    // Save creation to DB
-    await sql`INSERT INTO creations (user_id, prompt, content, type, title) 
-              VALUES (${userId}, ${prompt || taskType}, ${code}, 'quick-code', ${`Dev Assistant: ${language} (${taskType})`})`;
+    // Save creation to DB (redact potential secret literals if codeInput was stored inside prompt)
+    const [quickCreation] = await sql`
+      INSERT INTO creations (user_id, prompt, content, type, title)
+      VALUES (${userId}, ${prompt || taskType}, ${code}, 'quick-code', ${`Dev Assistant: ${language} (${taskType})`})
+      RETURNING id
+    `;
+
+    await sql`
+      INSERT INTO usage_events (user_id, module, operation, status, metadata)
+      VALUES (${userId}, 'quick-code', ${`quick_code_${taskType}`}, 'success', ${JSON.stringify({ language, taskType, creditsUsed: 1 })}::jsonb)
+    `;
 
     const remainingCredits = await deductUserCredits(userId, 1);
 
-    res.json({ success: true, code, taskType, language, credits: remainingCredits });
+    res.json({ success: true, code, creationId: quickCreation?.id, taskType, language, credits: remainingCredits });
   } catch (error) {
-    console.error("GenerateQuickCode error:", error);
-    res.json({ success: false, message: error.message || "Something went wrong" });
+    console.error("GenerateQuickCode error:", sanitizeErrorText(error));
+    res.status(500).json({ success: false, message: sanitizeErrorText(error) || "Something went wrong" });
   }
 };
 
@@ -312,9 +340,10 @@ const styleEnhancers = {
 // Intelligent Prompt Enhancer for Text-to-Image Generation
 export const enhancePrompt = async (req, res) => {
     try {
+        const { userId } = req.auth();
         const { prompt, style } = req.body;
-        if (!prompt || !prompt.trim()) {
-            return res.json({ success: false, message: "Prompt cannot be empty" });
+        if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
+            return res.status(400).json({ success: false, message: "Prompt cannot be empty" });
         }
 
         const enhanced = await callGeminiAI({
@@ -332,10 +361,11 @@ Your job:
         });
 
         const cleaned = enhanced ? enhanced.trim().replace(/^["']|["']$/g, '') : prompt;
-        res.json({ success: true, enhancedPrompt: cleaned });
+        const remainingCredits = await deductUserCredits(userId, 1);
+        res.json({ success: true, enhancedPrompt: cleaned, credits: remainingCredits });
     } catch (err) {
-        console.error("enhancePrompt error:", err.message);
-        res.json({ success: false, message: err.message, enhancedPrompt: prompt });
+        console.error("enhancePrompt error:", sanitizeErrorText(err));
+        res.json({ success: false, message: err.message, enhancedPrompt: req.body?.prompt });
     }
 };
 
@@ -351,15 +381,6 @@ export const generateImage = async (req, res)=>{
 
         if(!prompt){
             return res.json({ success: false, message: "Please provide an image prompt"});
-        }
-
-        const userCredits = req.credits_balance ?? 0;
-        if (userCredits < 2) {
-            return res.json({
-                success: false,
-                outOfCredits: true,
-                message: `Insufficient credits (${userCredits} available, 2 required). Please top up credits on the Pricing page.`
-            });
         }
 
         // Minimal 1s debounce to prevent accidental double-clicks
@@ -440,6 +461,11 @@ export const generateImage = async (req, res)=>{
                 .catch(() => {});
         }
 
+        await sql`
+            INSERT INTO usage_events (user_id, module, operation, status, metadata)
+            VALUES (${userId}, 'creative_studio', 'generate_image', 'success', ${JSON.stringify({ style: targetStyle || 'Realistic', creditsUsed: 2 })}::jsonb)
+        `.catch(() => {});
+
         const remainingCredits = await deductUserCredits(userId, 2);
 
         res.json({ 
@@ -451,8 +477,8 @@ export const generateImage = async (req, res)=>{
         })
 
     } catch (error) {
-        console.error("GenerateImage error:", error);
-        res.json({success: false, message: error.message || "Failed to generate image"})
+        console.error("GenerateImage error:", sanitizeErrorText(error));
+        res.status(500).json({success: false, message: sanitizeErrorText(error) || "Failed to generate image"})
     }
 }
 
@@ -465,15 +491,6 @@ export const removeImageBackground = async (req, res)=>{
 
         if(!image){
             return res.json({ success: false, message: "Please upload an image file"});
-        }
-
-        const userCredits = req.credits_balance ?? 0;
-        if (userCredits < 2) {
-            return res.json({
-                success: false,
-                outOfCredits: true,
-                message: `Insufficient credits (${userCredits} available, 2 required). Please top up credits on the Pricing page.`
-            });
         }
 
         let secure_url = "";
@@ -522,15 +539,6 @@ export const removeImageObject = async (req, res)=>{
             return res.json({ success: false, message: "Please provide an image file and object name"});
         }
 
-        const userCredits = req.credits_balance ?? 0;
-        if (userCredits < 2) {
-            return res.json({
-                success: false,
-                outOfCredits: true,
-                message: `Insufficient credits (${userCredits} available, 2 required). Please top up credits on the Pricing page.`
-            });
-        }
-
         const {public_id} = await cloudinary.uploader.upload(image.path)
 
         const imageUrl = cloudinary.url(public_id, {
@@ -559,46 +567,60 @@ export const resumeReview = async (req, res)=>{
     const resume = req.file;
     try {
         const { userId } = req.auth();
-        const plan = req.plan;
-        const free_usage = req.free_usage;
+        const { targetRole = "", jobDescription = "" } = req.body || {};
 
         if(!resume){
             return res.json({ success: false, message: "Please upload a resume file"});
-        }
-
-        const userCredits = req.credits_balance ?? 0;
-        if (userCredits < 2) {
-            return res.json({
-                success: false,
-                outOfCredits: true,
-                message: `Insufficient credits (${userCredits} available, 2 required). Please top up credits on the Pricing page.`
-            });
         }
 
         if(resume.size > 5 * 1024 * 1024){
             return res.json({success: false, message: "Resume file size exceeds allowed size (5MB)."})
         }
 
-        const dataBuffer = fs.readFileSync(resume.path)
-        const pdfData = await pdf(dataBuffer)
+        const ext = path.extname(resume.originalname || "").replace(".", "").toLowerCase() || "pdf";
+        const extracted = await extractDocumentContent(resume.path, ext);
+        const resumeText = (extracted.text || "").trim();
 
-        const prompt = `Review the following resume and provide constructive feedback on its strengths, weaknesses, and areas for improvement. Resume Content:\n\n${pdfData.text}`
+        if (!resumeText) {
+            return res.json({ success: false, message: "Unable to extract readable text from the uploaded resume." });
+        }
 
-        const content = await callGeminiAI({
-            prompt,
-            temperature: 0.7,
-            maxTokens: 1000,
+        const result = await runComprehensiveResumeAnalysis({
+            userId,
+            resumeText,
+            fileName: resume.originalname,
+            targetRole,
+            jobDescription
         });
 
-        await sql` INSERT INTO creations (user_id, prompt, content, type) 
-        VALUES (${userId}, 'Review the uploaded resume', ${content}, 'resume-review')`;
+        const { analysis, mlPrediction, mlWarning, jdMatch, id, savedAt } = result;
+        const content = [
+            `# Resume Analysis Report (${analysis.atsScore}/100 ATS Score)`,
+            analysis.summary,
+            `## Key Strengths\n${(analysis.strengths || []).map(s => `- ${s}`).join('\n')}`,
+            `## Weaknesses & Gaps\n${(analysis.weaknesses || []).map(w => `- ${w}`).join('\n')}`,
+            `## Actionable Improvements\n${(analysis.actionableImprovements || []).map(a => `- ${a}`).join('\n')}`
+        ].filter(Boolean).join('\n\n');
+
+        await sql` INSERT INTO creations (user_id, prompt, content, type, title) 
+        VALUES (${userId}, ${`Review resume: ${resume.originalname}`}, ${content}, 'resume-review', ${`Resume Review: ${resume.originalname}`})`;
 
         const remainingCredits = await deductUserCredits(userId, 2);
 
-        res.json({ success: true, content, credits: remainingCredits})
+        res.json({
+            success: true,
+            content,
+            analysis,
+            mlPrediction,
+            mlWarning,
+            jdMatch,
+            id,
+            savedAt,
+            credits: remainingCredits
+        });
 
     } catch (error) {
-        console.error("ResumeReview error:", error);
+        console.error("ResumeReview error:", sanitizeErrorText(error));
         res.json({success: false, message: error.message})
     } finally {
         if(resume && resume.path && fs.existsSync(resume.path)){

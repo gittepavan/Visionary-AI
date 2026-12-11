@@ -19,9 +19,7 @@ import {
 } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
 import Badge from './ui/Badge'
-import axios from 'axios'
-
-axios.defaults.baseURL = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && (!import.meta.env.VITE_BASE_URL || import.meta.env.VITE_BASE_URL.includes('localhost'))) ? 'https://visionary-ai-8k4n.onrender.com' : (import.meta.env.VITE_BASE_URL || 'https://visionary-ai-8k4n.onrender.com')
+import api from '../utils/api'
 
 const primaryNav = [
   { to: '/ai', label: 'Dashboard', Icon: House },
@@ -32,7 +30,7 @@ const primaryNav = [
   { to: '/ai/career', label: 'Career Assistant', Icon: Briefcase, isPro: true },
   { to: '/ai/creative-studio', label: 'Creative Studio', Icon: Sparkles },
   { to: '/ai/workflows', label: 'AI Workflows', Icon: Zap, isPro: true },
-  { to: '/ai/history', label: 'Usage & History', Icon: Clock },
+  { to: '/ai/history', label: 'Usage & Analytics', Icon: Clock },
 ]
 
 const secondaryNav = [
@@ -49,6 +47,7 @@ const Sidebar = ({ sidebar, setSidebar }) => {
 
   const [credits, setCredits] = useState(null)
   const [planTier, setPlanTier] = useState('free')
+  const [isAdmin, setIsAdmin] = useState(false)
 
   useEffect(() => {
     let isMounted = true
@@ -56,19 +55,25 @@ const Sidebar = ({ sidebar, setSidebar }) => {
       if (!isSignedIn) return
       try {
         const token = await getToken()
-        const { data } = await axios.get('/api/payment/balance', {
-          headers: { Authorization: `Bearer ${token}` }
-        })
-        if (data.success && isMounted) {
-          setCredits(data.balance)
-          setPlanTier(data.plan || 'free')
+        const headers = { Authorization: `Bearer ${token}` }
+        const [balRes, adminRes] = await Promise.all([
+          api.get('/api/payment/balance', { headers }),
+          api.get('/api/admin/status', { headers }).catch(() => ({ data: { isAdmin: false } }))
+        ])
+        if (balRes.data.success && isMounted) {
+          setCredits(balRes.data.balance)
+          setPlanTier(balRes.data.plan || 'free')
         }
-      } catch (err) {
+        if (isMounted) {
+          setIsAdmin(Boolean(adminRes.data?.isAdmin || user?.publicMetadata?.role === 'admin'))
+        }
+      } catch {
         // Fallback to user metadata
         if (isMounted) {
           const metaPlan = user?.publicMetadata?.plan || 'free'
           setPlanTier(metaPlan)
           setCredits(metaPlan === 'premium' ? 500 : 10)
+          setIsAdmin(user?.publicMetadata?.role === 'admin')
         }
       }
     }
@@ -77,9 +82,6 @@ const Sidebar = ({ sidebar, setSidebar }) => {
     return () => { isMounted = false }
   }, [isSignedIn, getToken, user])
 
-  const adminEmail = (import.meta.env.VITE_ADMIN_EMAIL || 'gittepavan443@gmail.com').toLowerCase().trim()
-  const userEmails = (user?.emailAddresses || []).map(e => (typeof e === 'string' ? e : e.emailAddress || '').toLowerCase().trim())
-  const isAdmin = userEmails.includes(adminEmail)
   const visibleSecondaryNav = secondaryNav.filter(item => !item.adminOnly || isAdmin)
 
   return (

@@ -20,8 +20,7 @@ import { useAuth } from '@clerk/clerk-react'
 import axios from 'axios'
 import toast from 'react-hot-toast'
 import { Card, Button, Badge } from '../components/ui'
-
-axios.defaults.baseURL = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && (!import.meta.env.VITE_BASE_URL || import.meta.env.VITE_BASE_URL.includes('localhost'))) ? 'https://visionary-ai-8k4n.onrender.com' : (import.meta.env.VITE_BASE_URL || 'https://visionary-ai-8k4n.onrender.com')
+import AiFeedbackWidget from '../components/AiFeedbackWidget'
 
 const CreativeStudio = () => {
   const { getToken } = useAuth()
@@ -30,7 +29,6 @@ const CreativeStudio = () => {
   // Image Generation States
   const [prompt, setPrompt] = useState('')
   const [selectedStyle, setSelectedStyle] = useState('Realistic')
-  const [aspectRatio, setAspectRatio] = useState('16:9')
   const [generatedImage, setGeneratedImage] = useState(null)
   const [creationId, setCreationId] = useState(null)
   const [isGenerating, setIsGenerating] = useState(false)
@@ -514,6 +512,12 @@ const CreativeStudio = () => {
                       )}
                     </div>
                   </div>
+
+                  <AiFeedbackWidget
+                    module="content_generation"
+                    responseId={creationId ? `creation:${creationId}` : `image:${selectedStyle}:${generatedImage.slice(-24)}`}
+                    metadata={{ taskType: 'image_generation', language: selectedStyle }}
+                  />
                 </div>
               ) : (
                 <div className="h-full flex flex-col items-center justify-center py-12 text-center text-slate-400 space-y-2">

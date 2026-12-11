@@ -30,9 +30,8 @@ import axios from 'axios'
 import toast from 'react-hot-toast'
 import { Card, Button, Badge } from '../components/ui'
 import { MarkdownRenderer } from '../components/MarkdownRenderer'
+import AiFeedbackWidget from '../components/AiFeedbackWidget'
 import { jsPDF } from 'jspdf'
-
-axios.defaults.baseURL = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && (!import.meta.env.VITE_BASE_URL || import.meta.env.VITE_BASE_URL.includes('localhost'))) ? 'https://visionary-ai-8k4n.onrender.com' : (import.meta.env.VITE_BASE_URL || 'https://visionary-ai-8k4n.onrender.com')
 
 const generatePdfReport = ({
   title = 'Document Intelligence Report',
@@ -152,7 +151,7 @@ const generatePdfReport = ({
         }
 
         const isBullet = trimmed.startsWith('*') || trimmed.startsWith('-') || trimmed.startsWith('•')
-        const lineText = isBullet ? '• ' + trimmed.replace(/^[\*\-•]\s*/, '') : trimmed
+        const lineText = isBullet ? '• ' + trimmed.replace(/^[*\-•]\s*/, '') : trimmed
         const indent = isBullet ? 12 : 0
 
         doc.setFont('helvetica', 'normal')
@@ -175,10 +174,12 @@ const generatePdfReport = ({
         doc.text(`GROUNDED SOURCE CITATIONS (${sec.sources.length}):`, margin, y)
         y += 10
 
-        sec.sources.forEach((src) => {
+        sec.sources.forEach((src, sIdx) => {
           doc.setFillColor(248, 250, 252)
           doc.setDrawColor(226, 232, 240)
-          const citeHeader = `Excerpt #${src.section} (Matched Document Context)`
+          const pageLabel = src.pageNumber ? `Page ${src.pageNumber}` : `Section ${src.section}`
+          const simLabel = typeof src.similarity === 'number' ? ` • ${Math.round(src.similarity * 100)}% match` : ''
+          const citeHeader = `${src.documentName || documentName} • Excerpt #${sIdx + 1} (${pageLabel}${simLabel})`
           const snippetText = `"${src.snippet}"`
           const wrappedSnippet = doc.splitTextToSize(snippetText, maxWidth - 16)
           const boxHeight = wrappedSnippet.length * 11 + 18
@@ -236,7 +237,9 @@ const generatePdfReport = ({
       try {
         document.body.removeChild(link)
         URL.revokeObjectURL(blobUrl)
-      } catch (_) {}
+      } catch {
+        // ignore cleanup error if link was already removed
+      }
     }, 1500)
   } catch (err) {
     console.warn('Blob download failed in DocumentIntelligence, falling back to doc.save:', err)
@@ -426,8 +429,10 @@ const DocumentIntelligence = () => {
       let text = `### ${m.role === 'user' ? 'User Question' : 'Visionary.ai Grounded Answer'}\n${m.content}\n`
       if (m.sources && m.sources.length) {
         text += `\n**Source Citations:**\n`
-        m.sources.forEach(s => {
-          text += `- Excerpt #${s.section}: "${s.snippet}"\n`
+        m.sources.forEach((s, idx) => {
+          const loc = s.pageNumber ? `Page ${s.pageNumber}` : `Section ${s.section}`
+          const sim = typeof s.similarity === 'number' ? ` (${Math.round(s.similarity * 100)}% match)` : ''
+          text += `- ${s.documentName || activeDoc?.name || 'Document'} • Excerpt #${idx + 1} [${loc}]${sim}: "${s.snippet}"\n`
         })
       }
       return text + '\n---\n'
@@ -521,6 +526,7 @@ const DocumentIntelligence = () => {
           role: 'assistant',
           content: data.answer,
           sources: data.sources || [],
+          ragContext: data.ragContext || null,
           created_at: new Date()
         }])
       } else {
@@ -724,11 +730,17 @@ const DocumentIntelligence = () => {
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-2">
+                  <div className="flex items-center flex-wrap gap-1.5 text-[11px] text-slate-400 mt-2">
                     <span>{((doc.size_bytes || 0) / 1024).toFixed(1)} KB</span>
+                    {doc.page_count ? (
+                      <>
+                        <span>•</span>
+                        <span>{doc.page_count} {doc.page_count === 1 ? 'pg' : 'pgs'}</span>
+                      </>
+                    ) : null}
                     <span>•</span>
-                    <span className={doc.extracted_text ? 'text-emerald-600 font-medium' : 'text-amber-500 font-medium'}>
-                      {doc.extracted_text ? 'Grounded ✓' : 'No text'}
+                    <span className={doc.chunk_count > 0 ? 'text-emerald-600 font-medium' : doc.extracted_text ? 'text-indigo-600 font-medium' : 'text-amber-500 font-medium'}>
+                      {doc.chunk_count > 0 ? `RAG Indexed (${doc.chunk_count})` : doc.extracted_text ? 'Extracted ✓' : 'No text'}
                     </span>
                   </div>
 
@@ -908,18 +920,48 @@ const DocumentIntelligence = () => {
                               {msg.content}
                             </div>
                           </div>
-                        ) : (
+                        ) : (() => {
+                          const ragMeta = msg.ragContext || (msg.rag_metadata && Object.keys(msg.rag_metadata).length > 0 ? msg.rag_metadata : null)
+                          const isNoContext = ragMeta && ragMeta.hasRelevantContext === false
+
+                          return (
                           <div className="flex flex-col items-start w-full">
                             <div className="w-full bg-white border border-slate-200/90 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
                               {/* Assistant Header */}
-                              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
                                 <div className="flex items-center gap-2">
-                                  <div className="w-7 h-7 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center text-primary shadow-2xs">
-                                    <Sparkles className="w-4 h-4" />
+                                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center shadow-2xs ${
+                                    isNoContext
+                                      ? 'bg-amber-50 border-amber-200 text-amber-600'
+                                      : 'bg-indigo-50 border-indigo-100 text-primary'
+                                  }`}>
+                                    {isNoContext ? <AlertCircle className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
                                   </div>
                                   <div>
                                     <span className="text-xs font-bold text-slate-900 block">Visionary.ai Grounded Analysis</span>
-                                    <span className="text-[10px] text-emerald-600 font-medium">Verified from {activeDoc?.name || 'Document'}</span>
+                                    {ragMeta ? (
+                                      <span className={`inline-flex items-center gap-1 text-[10px] font-semibold ${
+                                        ragMeta.hasRelevantContext ? 'text-emerald-600' : 'text-amber-600'
+                                      }`}>
+                                        {ragMeta.hasRelevantContext ? (
+                                          <>
+                                            <CheckCircle2 className="w-3 h-3" />
+                                            <span>
+                                              Relevant Context Found • Top {Math.round((ragMeta.topSimilarity || 0) * 100)}% match ({ragMeta.chunksRetrieved ?? msg.sources?.length ?? 0} chunks)
+                                            </span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <AlertCircle className="w-3 h-3" />
+                                            <span>
+                                              Low Relevance ({Math.round((ragMeta.topSimilarity || 0) * 100)}% &lt; {Math.round((ragMeta.threshold || 0.56) * 100)}% threshold) — No matching context
+                                            </span>
+                                          </>
+                                        )}
+                                      </span>
+                                    ) : (
+                                      <span className="text-[10px] text-emerald-600 font-medium">Verified from {activeDoc?.name || 'Document'}</span>
+                                    )}
                                   </div>
                                 </div>
                                 <div className="flex items-center gap-2">
@@ -946,13 +988,20 @@ const DocumentIntelligence = () => {
                               <FormattedMarkdown content={msg.content} />
 
                               {/* Source Citations */}
-                              {msg.sources && msg.sources.length > 0 && (
+                              {msg.sources && msg.sources.length > 0 ? (
                                 <div className="pt-4 border-t border-slate-100 space-y-2.5">
-                                  <div className="flex items-center gap-1.5 text-slate-600">
-                                    <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
-                                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                                      Grounded Source Citations ({msg.sources.length})
-                                    </span>
+                                  <div className="flex items-center justify-between gap-2 text-slate-600">
+                                    <div className="flex items-center gap-1.5">
+                                      <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
+                                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                        Grounded Source Citations ({msg.sources.length})
+                                      </span>
+                                    </div>
+                                    {ragMeta?.retrievalMethod && (
+                                      <span className="text-[10px] font-mono text-slate-400">
+                                        {ragMeta.retrievalMethod}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="grid grid-cols-1 gap-2">
                                     {msg.sources.map((src, sIdx) => (
@@ -960,25 +1009,60 @@ const DocumentIntelligence = () => {
                                         key={sIdx}
                                         className="text-xs p-3 bg-slate-50/80 rounded-xl border border-slate-200/70 text-slate-700 leading-relaxed font-sans"
                                       >
-                                        <div className="flex items-center gap-1.5 mb-1 text-[11px]">
-                                          <Badge variant="primary" size="sm">Excerpt #{src.section}</Badge>
-                                          <span className="text-slate-400 text-[10px]">Context Excerpt</span>
+                                        <div className="flex flex-wrap items-center gap-1.5 mb-1.5 text-[11px]">
+                                          <Badge variant="primary" size="sm">Excerpt #{sIdx + 1}</Badge>
+                                          <span className="font-semibold text-slate-700 truncate max-w-[220px]">
+                                            {src.documentName || activeDoc?.name || 'Document'}
+                                          </span>
+                                          <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 font-medium text-[10px]">
+                                            {src.pageNumber ? `Page ${src.pageNumber}` : `Section ${src.section}`}
+                                          </span>
+                                          {typeof src.similarity === 'number' && (
+                                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold text-[10px]">
+                                              {Math.round(src.similarity * 100)}% similarity
+                                            </span>
+                                          )}
                                         </div>
                                         <p className="text-slate-600 text-[11px] italic">"{src.snippet}"</p>
                                       </div>
                                     ))}
                                   </div>
                                 </div>
-                              )}
+                              ) : isNoContext ? (
+                                <div className="pt-3 border-t border-slate-100 flex items-center gap-2 text-[11px] text-amber-700 bg-amber-50/70 px-3 py-2 rounded-xl border border-amber-200/60">
+                                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                  <span>No document excerpts met the semantic relevance threshold — unrelated content was excluded from evidence.</span>
+                                </div>
+                              ) : null}
+
+                              <AiFeedbackWidget
+                                module="rag_document_chat"
+                                responseId={msg.id ? `doc_msg:${msg.id}` : `doc:${activeDoc?.id || '0'}:idx:${index}`}
+                                metadata={{
+                                  hasRelevantContext: ragMeta?.hasRelevantContext,
+                                  chunksRetrieved: ragMeta?.chunksRetrieved ?? msg.sources?.length ?? 0,
+                                  topSimilarity: ragMeta?.topSimilarity,
+                                }}
+                                evaluationPayload={{
+                                  prompt: messages[index - 1]?.role === 'user' ? messages[index - 1].content : '',
+                                  responseText: msg.content,
+                                  context: {
+                                    hasRelevantContext: ragMeta?.hasRelevantContext,
+                                    chunksRetrieved: ragMeta?.chunksRetrieved ?? msg.sources?.length ?? 0,
+                                    topSimilarity: ragMeta?.topSimilarity,
+                                  },
+                                }}
+                              />
                             </div>
                           </div>
-                        )}
+                          )
+                        })()}
                       </div>
                     ))}
                     {isAsking && (
                       <div className="flex items-center gap-2.5 text-xs text-slate-600 bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs max-w-md">
                         <Sparkles className="w-4 h-4 animate-spin text-primary shrink-0" />
-                        <span>Searching document chunks and formulating grounded answer...</span>
+                        <span>Embedding query &amp; retrieving relevant document context...</span>
                       </div>
                     )}
                   </div>

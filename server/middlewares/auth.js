@@ -1,17 +1,64 @@
 import { clerkClient } from "@clerk/express";
 import sql from "../configs/db.js";
 
-// Helper to deduct credits from user's balance
+// Parse configured administrator emails from environment (never hardcoded)
+export const getConfiguredAdminEmails = () => {
+    const raw = process.env.ADMIN_EMAIL || "";
+    return raw
+        .split(",")
+        .map((email) => email.toLowerCase().trim())
+        .filter(Boolean);
+};
+
+export const extractUserEmails = (user) => {
+    return (user?.emailAddresses || [])
+        .map((e) => (typeof e === "string" ? e : e.emailAddress || "").toLowerCase().trim())
+        .filter(Boolean);
+};
+
+export const isUserConfiguredAdminEmail = (user) => {
+    const adminEmails = getConfiguredAdminEmails();
+    if (adminEmails.length === 0) return false;
+    const userEmails = extractUserEmails(user);
+    return userEmails.some((email) => adminEmails.includes(email));
+};
+
+export const hasVerifiedAdminRole = (user) => {
+    return user?.privateMetadata?.role === "admin" || user?.publicMetadata?.role === "admin";
+};
+
+// Helper to deduct credits atomically from user's balance
 export const deductUserCredits = async (userId, cost = 1) => {
     try {
+        const numericCost = Math.max(0, parseInt(cost, 10) || 0);
+        if (numericCost === 0) {
+            const [row] = await sql`
+                SELECT credits_balance FROM user_credits WHERE user_id = ${userId};
+            `;
+            return row?.credits_balance ?? 0;
+        }
+
         const [updated] = await sql`
             UPDATE user_credits
-            SET credits_balance = GREATEST(0, credits_balance - ${cost}),
+            SET credits_balance = credits_balance - ${numericCost},
                 updated_at = NOW()
-            WHERE user_id = ${userId}
+            WHERE user_id = ${userId} AND credits_balance >= ${numericCost}
             RETURNING credits_balance;
         `;
-        const newBalance = updated?.credits_balance ?? 0;
+
+        let newBalance;
+        if (updated) {
+            newBalance = updated.credits_balance;
+        } else {
+            const [fallbackUpdated] = await sql`
+                UPDATE user_credits
+                SET credits_balance = GREATEST(0, credits_balance - ${numericCost}),
+                    updated_at = NOW()
+                WHERE user_id = ${userId}
+                RETURNING credits_balance;
+            `;
+            newBalance = fallbackUpdated?.credits_balance ?? 0;
+        }
 
         // Sync with Clerk metadata in background
         clerkClient.users.updateUserMetadata(userId, {
@@ -21,7 +68,7 @@ export const deductUserCredits = async (userId, cost = 1) => {
 
         return newBalance;
     } catch (err) {
-        console.error("deductUserCredits error:", err);
+        console.error("deductUserCredits error:", err.message);
         return 0;
     }
 };
@@ -132,20 +179,25 @@ export const adminAuth = async (req, res, next) => {
         }
 
         const user = await clerkClient.users.getUser(userId);
-        const adminEmail = (process.env.ADMIN_EMAIL || 'gittepavan443@gmail.com').toLowerCase().trim();
-        const userEmails = (user?.emailAddresses || []).map(e => (typeof e === 'string' ? e : e.emailAddress || '').toLowerCase().trim());
+        const isConfiguredAdmin = isUserConfiguredAdminEmail(user);
+        const hasAdminRole = hasVerifiedAdminRole(user);
 
-        const isAdmin = userEmails.includes(adminEmail) || userEmails.includes('gittepavan443@gmail.com');
-
-        if (!isAdmin) {
-            return res.status(403).json({ success: false, message: "Forbidden: Administrator privileges are strictly restricted to " + adminEmail });
+        if (!hasAdminRole && !isConfiguredAdmin) {
+            return res.status(403).json({
+                success: false,
+                message: "Forbidden: Administrator privileges are required."
+            });
         }
 
-        // Auto-sync admin role to Clerk metadata if not yet written
-        if (user?.publicMetadata?.role !== 'admin') {
+        // Auto-sync admin role to Clerk metadata if matched via ADMIN_EMAIL
+        if (isConfiguredAdmin && (user?.publicMetadata?.role !== 'admin' || user?.privateMetadata?.role !== 'admin')) {
             clerkClient.users.updateUserMetadata(userId, {
                 publicMetadata: {
                     ...(user.publicMetadata || {}),
+                    role: 'admin'
+                },
+                privateMetadata: {
+                    ...(user.privateMetadata || {}),
                     role: 'admin'
                 }
             }).catch(err => console.warn("Clerk admin role sync notice:", err.message));
@@ -154,7 +206,7 @@ export const adminAuth = async (req, res, next) => {
         req.adminUser = user;
         next();
     } catch (error) {
-        console.error("adminAuth error:", error);
+        console.error("adminAuth error:", error.message);
         res.status(403).json({ success: false, message: "Admin authorization failed" });
     }
 };

@@ -1,7 +1,8 @@
 import sql from "../configs/db.js";
 import { v2 as cloudinary } from "cloudinary";
 import fs from "fs";
-import pdf from "pdf-parse/lib/pdf-parse.js";
+import path from "path";
+import { extractDocumentContent, indexDocumentChunks } from "../services/ragService.js";
 
 // ========================
 // PROJECTS CONTROLLER
@@ -145,25 +146,25 @@ export const uploadKnowledgeFile = async (req, res) => {
         }
 
         const fileName = (name && name.trim()) || file.originalname;
-        const ext = file.originalname.split('.').pop().toLowerCase();
-        let extractedText = "";
+        const ext = path.extname(file.originalname || "").replace(".", "").toLowerCase();
 
-        // Extract text based on file type
-        if (ext === 'pdf') {
-            const dataBuffer = fs.readFileSync(file.path);
-            const pdfData = await pdf(dataBuffer);
-            extractedText = pdfData.text ? pdfData.text.trim() : "";
-        } else if (ext === 'txt' || ext === 'md' || ext === 'json' || ext === 'csv') {
-            extractedText = fs.readFileSync(file.path, 'utf8').trim();
-        } else if (ext === 'docx') {
-            // Basic text extraction for DOCX
-            try {
-                const content = fs.readFileSync(file.path, 'utf8');
-                extractedText = content.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-            } catch (docxErr) {
-                console.warn("Docx text extract fallback:", docxErr.message);
+        // Validate optional project ownership
+        let resolvedProjectId = null;
+        if (projectId) {
+            const parsedProjectId = parseInt(projectId, 10);
+            if (!Number.isInteger(parsedProjectId) || parsedProjectId <= 0) {
+                return res.status(400).json({ success: false, message: "Invalid project ID" });
             }
+            const [proj] = await sql`SELECT id FROM projects WHERE id = ${parsedProjectId} AND user_id = ${userId}`;
+            if (!proj) {
+                return res.status(403).json({ success: false, message: "Selected project not found or unauthorized" });
+            }
+            resolvedProjectId = parsedProjectId;
         }
+
+        // Extract text & PDF page metadata (supports PDF, DOCX via mammoth, TXT/MD/JSON/CSV)
+        const extraction = await extractDocumentContent(file.path, ext);
+        const extractedText = extraction.text || "";
 
         // Upload file to Cloudinary
         let fileUrl = "";
@@ -178,18 +179,55 @@ export const uploadKnowledgeFile = async (req, res) => {
             fileUrl = `/uploads/${file.filename}`;
         }
 
-        const [newFile] = await sql`
-            INSERT INTO files (user_id, project_id, name, file_url, file_type, size_bytes, extracted_text)
-            VALUES (${userId}, ${projectId ? parseInt(projectId) : null}, ${fileName}, ${fileUrl}, ${ext}, ${file.size}, ${extractedText})
+        const [insertedFile] = await sql`
+            INSERT INTO files (user_id, project_id, name, file_url, file_type, size_bytes, extracted_text, page_count)
+            VALUES (${userId}, ${resolvedProjectId}, ${fileName}, ${fileUrl}, ${ext}, ${file.size}, ${extractedText}, ${extraction.pageCount})
             RETURNING *;
         `;
 
+        // Generate semantic embeddings and store chunks in pgvector
+        let ragStatus = { chunkCount: 0, pageCount: extraction.pageCount, embeddingModel: null };
+        let ragWarning = null;
+        if (extractedText.trim().length > 0) {
+            try {
+                ragStatus = await indexDocumentChunks({
+                    fileId: insertedFile.id,
+                    userId,
+                    text: extractedText,
+                    pages: extraction.pages,
+                    pageCount: extraction.pageCount
+                });
+            } catch (ragErr) {
+                console.error("RAG indexing warning:", ragErr.message);
+                ragWarning = ragErr.message;
+            }
+        }
+
+        const [newFile] = await sql`SELECT * FROM files WHERE id = ${insertedFile.id} AND user_id = ${userId}`;
+
         await sql`
             INSERT INTO usage_events (user_id, module, operation, metadata)
-            VALUES (${userId}, 'workspace', 'upload_file', ${JSON.stringify({ fileId: newFile.id, name: fileName, size: file.size })})
+            VALUES (${userId}, 'workspace', 'upload_file', ${JSON.stringify({
+                fileId: newFile.id,
+                name: fileName,
+                size: file.size,
+                pageCount: newFile.page_count,
+                chunkCount: newFile.chunk_count,
+                embeddingModel: newFile.embedding_model
+            })})
         `;
 
-        res.json({ success: true, file: newFile, message: "File processed and added to knowledge library!" });
+        res.json({
+            success: true,
+            file: newFile,
+            ragIndexed: (newFile.chunk_count || 0) > 0,
+            chunkCount: newFile.chunk_count || 0,
+            pageCount: newFile.page_count,
+            ragWarning,
+            message: (newFile.chunk_count || 0) > 0
+                ? `File processed and indexed into ${newFile.chunk_count} semantic chunks!`
+                : "File uploaded and text extracted!"
+        });
     } catch (error) {
         console.error("uploadKnowledgeFile error:", error);
         res.json({ success: false, message: error.message });
@@ -204,10 +242,16 @@ export const deleteFile = async (req, res) => {
     try {
         const { userId } = req.auth();
         const { id } = req.params;
+        const parsedId = parseInt(id, 10);
+        if (!Number.isInteger(parsedId) || parsedId <= 0) {
+            return res.status(400).json({ success: false, message: "Invalid file ID" });
+        }
+
+        await sql`DELETE FROM document_chunks WHERE file_id = ${parsedId} AND user_id = ${userId};`.catch(() => {});
 
         const [deleted] = await sql`
             DELETE FROM files
-            WHERE id = ${id} AND user_id = ${userId}
+            WHERE id = ${parsedId} AND user_id = ${userId}
             RETURNING id;
         `;
 

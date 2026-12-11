@@ -7,7 +7,14 @@
     "server": "nodemon server.js",
     "start": "node server.js",
     "init-db": "node scripts/initDb.js",
-    "test:integration": "node scripts/testIntegration.js"
+    "test:integration": "node scripts/testIntegration.js",
+    "test:rag": "node scripts/testRag.js",
+    "test:ml": "node scripts/testCareerMl.js",
+    "test:resume": "node scripts/testResumeAnalyzer.js",
+    "test:dev": "node scripts/testDevAssistant.js",
+    "test:workflows": "node scripts/testWorkflows.js",
+    "test:feedback": "node scripts/testFeedbackEval.js",
+    "test:analytics": "node scripts/testPhase8Analytics.js"
   },
   "keywords": [],
   "author": "",

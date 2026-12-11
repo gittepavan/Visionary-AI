@@ -3,6 +3,7 @@ import { Sparkles, Download, Image as ImageIcon } from 'lucide-react'
 import axios from 'axios'
 import { useAuth } from '@clerk/clerk-react'
 import toast from 'react-hot-toast'
+import AiFeedbackWidget from '../components/AiFeedbackWidget'
 import {
   Card,
   CardHeader,
@@ -17,8 +18,6 @@ import {
   LoadingIndicator,
   Badge,
 } from '../components/ui'
-
-axios.defaults.baseURL = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && (!import.meta.env.VITE_BASE_URL || import.meta.env.VITE_BASE_URL.includes('localhost'))) ? 'https://visionary-ai-8k4n.onrender.com' : (import.meta.env.VITE_BASE_URL || 'https://visionary-ai-8k4n.onrender.com')
 
 const imageStyles = [
   'Realistic',
@@ -37,6 +36,7 @@ const GenerateImages = () => {
   const [publish, setPublish] = useState(false)
   const [loading, setLoading] = useState(false)
   const [content, setContent] = useState('')
+  const [creationId, setCreationId] = useState(null)
 
   const { getToken } = useAuth()
 
@@ -59,6 +59,7 @@ const GenerateImages = () => {
 
       if (data.success) {
         setContent(data.content)
+        setCreationId(data.creationId || null)
       } else {
         toast.error(data.message || 'Failed to generate image')
       }
@@ -215,6 +216,13 @@ const GenerateImages = () => {
                   >
                     Save to Device
                   </button>
+                </div>
+                <div className="w-full max-w-lg">
+                  <AiFeedbackWidget
+                    module="content_generation"
+                    responseId={creationId ? `creation:${creationId}` : `image:${selectedStyle}:${content.slice(-24)}`}
+                    metadata={{ taskType: 'image_generation', language: selectedStyle }}
+                  />
                 </div>
               </div>
             )}

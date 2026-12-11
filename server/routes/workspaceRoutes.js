@@ -1,6 +1,7 @@
 import express from "express";
 import { auth } from "../middlewares/auth.js";
-import { upload } from "../configs/multer.js";
+import { uploadLimiter } from "../middlewares/rateLimit.js";
+import { uploadDocument } from "../configs/multer.js";
 import {
     getProjects,
     createProject,
@@ -23,7 +24,7 @@ workspaceRouter.delete('/projects/:id', auth, deleteProject);
 
 // Knowledge library files routes
 workspaceRouter.get('/files', auth, getFiles);
-workspaceRouter.post('/upload-file', upload.single('file'), auth, uploadKnowledgeFile);
+workspaceRouter.post('/upload-file', auth, uploadLimiter, uploadDocument.single('file'), uploadKnowledgeFile);
 workspaceRouter.delete('/files/:id', auth, deleteFile);
 
 // Creations extensions

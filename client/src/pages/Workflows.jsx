@@ -15,26 +15,23 @@ import {
   ChevronRight,
   Download,
   Copy,
-  FolderOpen,
   FileDown,
   Sparkles,
   RotateCcw,
-  Check,
   CheckCircle,
-  HelpCircle,
-  ShieldCheck,
-  Lightbulb,
-  Workflow
+  Workflow,
+  Trash2,
+  Eye,
+  XCircle
 } from 'lucide-react'
 import { useAuth } from '@clerk/clerk-react'
 import { useNavigate } from 'react-router-dom'
-import axios from 'axios'
+import api from '../utils/api'
 import toast from 'react-hot-toast'
-import { Card, Button, Badge } from '../components/ui'
+import { Card, Button } from '../components/ui'
 import { exportToPdf } from '../utils/exportPdf'
 import { MarkdownRenderer } from '../components/MarkdownRenderer'
-
-axios.defaults.baseURL = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && (!import.meta.env.VITE_BASE_URL || import.meta.env.VITE_BASE_URL.includes('localhost'))) ? 'https://visionary-ai-8k4n.onrender.com' : (import.meta.env.VITE_BASE_URL || 'https://visionary-ai-8k4n.onrender.com')
+import AiFeedbackWidget from '../components/AiFeedbackWidget'
 
 const workflowTemplates = [
   {
@@ -194,9 +191,17 @@ const Workflows = () => {
 
   // Execution States
   const [isExecuting, setIsExecuting] = useState(false)
+  const [retryingRunId, setRetryingRunId] = useState(null)
   const [executionResult, setExecutionResult] = useState(null)
+  const [activeRun, setActiveRun] = useState(null)
   const [currentStepIndex, setCurrentStepIndex] = useState(0)
   const [activeOutputTab, setActiveOutputTab] = useState('primary') // 'primary' | 'secondary'
+
+  const formatDuration = (ms) => {
+    if (ms === null || ms === undefined) return '—'
+    if (ms < 1000) return `${ms} ms`
+    return `${(ms / 1000).toFixed(2)} s`
+  }
 
   const fetchData = async () => {
     try {
@@ -204,10 +209,10 @@ const Workflows = () => {
       const headers = { Authorization: `Bearer ${token}` }
 
       const [docsRes, projsRes, runsRes, balRes] = await Promise.all([
-        axios.get('/api/workspace/files', { headers }),
-        axios.get('/api/workspace/projects', { headers }),
-        axios.get('/api/workflows/runs', { headers }),
-        axios.get('/api/payment/balance', { headers }).catch(() => ({ data: { success: false } }))
+        api.get('/api/workspace/files', { headers }),
+        api.get('/api/workspace/projects', { headers }),
+        api.get('/api/workflows/runs', { headers }),
+        api.get('/api/payment/balance', { headers }).catch(() => ({ data: { success: false } }))
       ])
 
       if (docsRes.data.success) {
@@ -302,10 +307,11 @@ const Workflows = () => {
     try {
       setIsExecuting(true)
       setExecutionResult(null)
+      setActiveRun(null)
       setCurrentStepIndex(1)
 
       const token = await getToken()
-      const { data } = await axios.post('/api/workflows/run', {
+      const { data } = await api.post('/api/workflows/run', {
         templateId: selectedTemplate.id,
         title: `${selectedTemplate.title} Run`,
         projectId: targetProjectId || null,
@@ -315,19 +321,107 @@ const Workflows = () => {
       })
 
       if (data.success) {
+        setActiveRun(data.run || null)
         setExecutionResult(data.outputs)
         setCurrentStepIndex(selectedTemplate.steps.length)
         setActiveOutputTab('primary')
         if (data.credits !== undefined) setUserCredits(data.credits)
-        toast.success('Workflow executed successfully!')
+        toast.success(`Workflow completed in ${formatDuration(data.durationMs)}!`)
         fetchData()
       } else {
-        toast.error(data.message)
+        if (data.run) setActiveRun(data.run)
+        if (data.outputs) setExecutionResult(data.outputs)
+        toast.error(data.message || 'Workflow execution failed')
+        fetchData()
       }
     } catch (err) {
-      toast.error(err.message)
+      const errData = err?.response?.data
+      if (errData?.run) {
+        setActiveRun(errData.run)
+        setExecutionResult(errData.outputs || errData.run.outputs || null)
+        fetchData()
+      }
+      toast.error(errData?.message || err.message || 'Workflow execution failed')
     } finally {
       setIsExecuting(false)
+    }
+  }
+
+  const handleRetryFailedRun = async (runId) => {
+    if (!runId) return
+    if (userPlan === 'free') {
+      toast.error('Retrying workflows requires a Pro Creator or Agency Studio plan.')
+      navigate('/ai/pricing')
+      return
+    }
+    if (userCredits < 3) {
+      toast.error(`Insufficient credits (3 required, ${userCredits} available).`)
+      navigate('/ai/pricing')
+      return
+    }
+
+    try {
+      setRetryingRunId(runId)
+      const token = await getToken()
+      const { data } = await api.post(`/api/workflows/retry/${runId}`, {}, {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+
+      if (data.success) {
+        if (data.run) {
+          const matchingTemplate = workflowTemplates.find((t) => t.id === data.run.template_id)
+          if (matchingTemplate) setSelectedTemplate(matchingTemplate)
+          setActiveRun(data.run)
+        }
+        setExecutionResult(data.outputs)
+        setActiveOutputTab('primary')
+        if (data.credits !== undefined) setUserCredits(data.credits)
+        toast.success(`Retried from step ${data.resumedFromStep || 1} and completed!`)
+        fetchData()
+      } else {
+        if (data.run) setActiveRun(data.run)
+        toast.error(data.message || 'Retry failed')
+        fetchData()
+      }
+    } catch (err) {
+      const errData = err?.response?.data
+      if (errData?.run) {
+        setActiveRun(errData.run)
+        setExecutionResult(errData.outputs || errData.run.outputs || null)
+        fetchData()
+      }
+      toast.error(errData?.message || err.message || 'Failed to retry workflow')
+    } finally {
+      setRetryingRunId(null)
+    }
+  }
+
+  const handleInspectRun = (run) => {
+    const matchingTemplate = workflowTemplates.find((t) => t.id === run.template_id)
+    if (matchingTemplate) setSelectedTemplate(matchingTemplate)
+    setActiveRun(run)
+    setExecutionResult(run.outputs && Object.keys(run.outputs).length > 0 ? run.outputs : null)
+    setActiveOutputTab('primary')
+    toast.success(`Loaded execution report for "${run.title}"`)
+  }
+
+  const handleDeleteRun = async (runId, e) => {
+    e.stopPropagation()
+    try {
+      const token = await getToken()
+      const { data } = await api.delete(`/api/workflows/runs/${runId}`, {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      if (data.success) {
+        setRuns((prev) => prev.filter((r) => r.id !== runId))
+        if (activeRun?.id === runId) {
+          setActiveRun(null)
+          setExecutionResult(null)
+        }
+        toast.success('Workflow run removed')
+      }
+    } catch (err) {
+      toast.error(err?.response?.data?.message || 'Failed to delete workflow run')
     }
   }
 
@@ -458,6 +552,7 @@ const Workflows = () => {
                 onClick={() => {
                   setSelectedTemplate(tmpl)
                   setExecutionResult(null)
+                  setActiveRun(null)
                   setCurrentStepIndex(0)
                 }}
                 className={`p-5 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between relative overflow-hidden group ${
@@ -756,59 +851,219 @@ const Workflows = () => {
           </div>
         </div>
 
-        {/* 4. Visual Step-by-Step Pipeline Flow Diagram */}
+        {/* 4. Visual Step-by-Step Pipeline Execution Timeline */}
         <div className="space-y-3 pt-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Pipeline Flow & Execution Steps
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Pipeline Flow & Individual Step Execution Timeline
             </span>
-            {isExecuting && (
-              <span className="text-xs font-semibold text-indigo-600 animate-pulse flex items-center gap-1.5">
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Step {currentStepIndex} of {selectedTemplate.steps.length} in progress...
-              </span>
-            )}
+            <div className="flex items-center gap-3">
+              {activeRun?.duration_ms && (
+                <span className="text-xs font-mono font-semibold text-slate-600 bg-slate-100 px-2.5 py-0.5 rounded-full">
+                  Total Time: {formatDuration(activeRun.duration_ms)}
+                </span>
+              )}
+              {isExecuting && (
+                <span className="text-xs font-semibold text-indigo-600 animate-pulse flex items-center gap-1.5">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Executing pipeline steps...
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {selectedTemplate.steps.map((st, i) => {
-              const isDone = executionResult && executionResult.steps && executionResult.steps.length > i
-              const isCurrent = isExecuting && currentStepIndex === i + 1
+              const trackedStep =
+                (Array.isArray(activeRun?.steps) && activeRun.steps[i]) ||
+                (Array.isArray(executionResult?.steps) && executionResult.steps[i]) ||
+                null
+              const stepStatus = trackedStep?.status || (isExecuting && currentStepIndex === i + 1 ? 'running' : 'pending')
+              const isDone = stepStatus === 'completed'
+              const isFailed = stepStatus === 'failed'
+              const isSkipped = stepStatus === 'skipped'
+              const isCurrent = stepStatus === 'running'
 
               return (
                 <div
                   key={i}
-                  className={`p-3.5 rounded-xl border transition-all flex flex-col justify-between ${
+                  className={`p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2 ${
                     isDone
                       ? 'bg-emerald-50/80 border-emerald-300 text-emerald-950 shadow-2xs'
+                      : isFailed
+                      ? 'bg-rose-50/90 border-rose-300 text-rose-950 shadow-2xs'
+                      : isSkipped
+                      ? 'bg-amber-50/60 border-amber-200 text-amber-900'
                       : isCurrent
                       ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-200 shadow-xs'
                       : 'bg-white border-slate-200/80 text-slate-600'
                   }`}
                 >
-                  <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center justify-between">
                     <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${
                       isDone
                         ? 'bg-emerald-600 text-white'
+                        : isFailed
+                        ? 'bg-rose-600 text-white'
+                        : isSkipped
+                        ? 'bg-amber-500 text-white'
                         : isCurrent
                         ? 'bg-indigo-600 text-white animate-bounce'
                         : 'bg-slate-100 text-slate-600 border border-slate-200'
                     }`}>
-                      {isDone ? '✓' : st.num || i + 1}
+                      {isDone ? '✓' : isFailed ? '✕' : isSkipped ? '—' : st.num || i + 1}
                     </span>
-                    <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
-                      STEP {i + 1}
-                    </span>
+
+                    <div className="flex items-center gap-1.5">
+                      {trackedStep?.durationMs !== null && trackedStep?.durationMs !== undefined && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/80 border border-slate-200 text-slate-700">
+                          {formatDuration(trackedStep.durationMs)}
+                        </span>
+                      )}
+                      <span className={`text-[10px] uppercase font-bold tracking-wider px-1.5 py-0.5 rounded ${
+                        isDone ? 'text-emerald-700 bg-emerald-100/80' :
+                        isFailed ? 'text-rose-700 bg-rose-100' :
+                        isSkipped ? 'text-amber-700 bg-amber-100' :
+                        isCurrent ? 'text-indigo-700 bg-indigo-100' :
+                        'text-slate-400'
+                      }`}>
+                        {stepStatus}
+                      </span>
+                    </div>
                   </div>
 
                   <div>
-                    <h4 className="text-xs font-bold text-slate-900 leading-snug">{st.name}</h4>
-                    <p className="text-[11px] text-slate-500 mt-1 line-clamp-2 leading-relaxed">{st.desc}</p>
+                    <h4 className="text-xs font-bold text-slate-900 leading-snug">{trackedStep?.name || st.name}</h4>
+                    <p className="text-[11px] text-slate-500 mt-1 line-clamp-2 leading-relaxed">
+                      {trackedStep?.outputSummary || st.desc}
+                    </p>
+                    {trackedStep?.attempts > 1 && (
+                      <p className="text-[10px] font-mono text-indigo-700 mt-1">
+                        Attempt #{trackedStep.attempts}
+                      </p>
+                    )}
+                    {isFailed && trackedStep?.error && (
+                      <p className="text-[11px] text-rose-700 bg-rose-100/80 border border-rose-200 rounded-lg p-1.5 mt-1.5 leading-snug">
+                        {trackedStep.error}
+                      </p>
+                    )}
                   </div>
                 </div>
               )
             })}
           </div>
         </div>
+
+        {/* 4B. Final Execution Report Banner (Completed or Failed + Retry Action) */}
+        {activeRun?.execution_report && (
+          <div className={`p-5 rounded-2xl border space-y-4 ${
+            activeRun.status === 'completed'
+              ? 'bg-emerald-50/70 border-emerald-200'
+              : activeRun.status === 'failed'
+              ? 'bg-rose-50/80 border-rose-200'
+              : 'bg-slate-50 border-slate-200'
+          }`}>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                {activeRun.status === 'completed' ? (
+                  <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                )}
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className={`text-sm font-bold ${
+                      activeRun.status === 'completed' ? 'text-emerald-950' : 'text-rose-950'
+                    }`}>
+                      Final Execution Report — {activeRun.status === 'completed' ? 'Completed Successfully' : `Failed at Step ${activeRun.failed_step || '?'}`}
+                    </h3>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700">
+                      Duration: {formatDuration(activeRun.execution_report.totalDurationMs)}
+                    </span>
+                    {activeRun.retry_count > 0 && (
+                      <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700">
+                        Retries: {activeRun.retry_count}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    {activeRun.execution_report.stepSummary?.completedCount || 0} completed •{' '}
+                    {activeRun.execution_report.stepSummary?.failedCount || 0} failed •{' '}
+                    {activeRun.execution_report.stepSummary?.skippedCount || 0} skipped
+                    {activeRun.error_message ? ` — Error: ${activeRun.error_message}` : ''}
+                  </p>
+                </div>
+              </div>
+
+              {activeRun.status === 'failed' && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  leftIcon={<RotateCcw className={`w-3.5 h-3.5 ${retryingRunId === activeRun.id ? 'animate-spin' : ''}`} />}
+                  onClick={() => handleRetryFailedRun(activeRun.id)}
+                  disabled={retryingRunId === activeRun.id}
+                  className="bg-rose-600 hover:bg-rose-700 shrink-0"
+                >
+                  {retryingRunId === activeRun.id
+                    ? 'Retrying Failed Step...'
+                    : `Retry Failed Step (Step ${activeRun.failed_step || 1})`}
+                </Button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              {/* Completed Tasks Column */}
+              <div className="p-3.5 rounded-xl bg-white border border-emerald-200/80 space-y-2">
+                <div className="font-bold text-emerald-900 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  Completed Tasks ({activeRun.execution_report.completedTasks?.length || 0})
+                </div>
+                {(activeRun.execution_report.completedTasks || []).length === 0 ? (
+                  <p className="text-slate-400">No steps completed before failure.</p>
+                ) : (
+                  <ul className="space-y-1.5">
+                    {activeRun.execution_report.completedTasks.map((t) => (
+                      <li key={t.step} className="flex items-start justify-between gap-2 text-slate-700">
+                        <span>
+                          <strong>Step {t.step}:</strong> {t.name}
+                          {t.outputSummary ? ` — ${t.outputSummary}` : ''}
+                        </span>
+                        <span className="font-mono text-[11px] text-emerald-700 shrink-0">
+                          {formatDuration(t.durationMs)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* Failed / Skipped Tasks Column */}
+              <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2">
+                <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <XCircle className="w-3.5 h-3.5 text-rose-500" />
+                  Failed & Skipped Tasks ({activeRun.execution_report.failedTasks?.length || 0})
+                </div>
+                {(activeRun.execution_report.failedTasks || []).length === 0 ? (
+                  <p className="text-emerald-700">Zero failed or skipped steps.</p>
+                ) : (
+                  <ul className="space-y-1.5">
+                    {activeRun.execution_report.failedTasks.map((t) => (
+                      <li key={t.step} className="flex items-start justify-between gap-2 text-slate-700">
+                        <span>
+                          <span className={`uppercase text-[10px] font-bold px-1.5 py-0.5 rounded mr-1.5 ${
+                            t.status === 'failed' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'
+                          }`}>
+                            {t.status}
+                          </span>
+                          <strong>Step {t.step}:</strong> {t.name} — {t.error}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* 5. Chained Execution Deliverables (Output Viewer) */}
         {executionResult && (
@@ -1009,6 +1264,26 @@ const Workflows = () => {
                 )
               )}
             </div>
+
+            <AiFeedbackWidget
+              module="workflow_automation"
+              responseId={activeRun?.id ? `workflow_run:${activeRun.id}` : `workflow:${selectedTemplate.id}`}
+              metadata={{
+                templateId: selectedTemplate.id,
+                totalSteps: selectedTemplate.steps.length,
+                completedSteps: activeRun?.execution_report?.stepSummary?.completedCount ?? selectedTemplate.steps.length,
+                durationMs: activeRun?.duration_ms ?? null,
+              }}
+              evaluationPayload={{
+                prompt: selectedTemplate.title,
+                responseText: executionResult.report || executionResult.roadmap || executionResult.review || executionResult.article || '',
+                context: {
+                  totalSteps: selectedTemplate.steps.length,
+                  completedSteps: activeRun?.execution_report?.stepSummary?.completedCount ?? selectedTemplate.steps.length,
+                  hasDeliverable: true,
+                },
+              }}
+            />
           </div>
         )}
       </Card>
@@ -1033,32 +1308,91 @@ const Workflows = () => {
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                     <th className="py-3 px-4">Pipeline Execution</th>
-                    <th className="py-3 px-4">Pipeline Type</th>
-                    <th className="py-3 px-4">Target Project</th>
+                    <th className="py-3 px-4">Steps</th>
                     <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4">Execution Time</th>
+                    <th className="py-3 px-4">Duration</th>
+                    <th className="py-3 px-4">Executed At</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {runs.slice(0, 10).map(r => (
-                    <tr key={r.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-3 px-4 font-bold text-slate-900">{r.title}</td>
-                      <td className="py-3 px-4 font-mono text-xs text-indigo-600">{r.template_id}</td>
-                      <td className="py-3 px-4 text-slate-600">{r.project_name || 'General Library'}</td>
-                      <td className="py-3 px-4">
-                        <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
-                          r.status === 'completed' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
-                          r.status === 'running' ? 'bg-indigo-50 text-indigo-700 border-indigo-200 animate-pulse' :
-                          'bg-rose-50 text-rose-700 border-rose-200'
-                        }`}>
-                          {r.status === 'completed' ? '✓ Completed' : r.status}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-slate-400 text-xs font-mono">
-                        {new Date(r.created_at).toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
+                  {runs.slice(0, 15).map(r => {
+                    const stepSummary = r.execution_report?.stepSummary
+                    const completedCount = stepSummary?.completedCount ?? (Array.isArray(r.steps) ? r.steps.filter((s) => s.status === 'completed').length : 0)
+                    const totalSteps = stepSummary?.totalSteps ?? (Array.isArray(r.steps) ? r.steps.length : 0)
+
+                    return (
+                      <tr
+                        key={r.id}
+                        onClick={() => handleInspectRun(r)}
+                        className={`hover:bg-slate-50/80 transition-colors cursor-pointer ${
+                          activeRun?.id === r.id ? 'bg-indigo-50/40' : ''
+                        }`}
+                      >
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-slate-900">{r.title}</div>
+                          <div className="text-[11px] font-mono text-indigo-600">
+                            {r.template_id} {r.project_name ? `• 📁 ${r.project_name}` : ''}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-xs font-mono text-slate-600">
+                          {totalSteps > 0 ? `${completedCount}/${totalSteps} completed` : 'Legacy run'}
+                          {r.retry_count > 0 && (
+                            <span className="block text-[10px] text-indigo-600">
+                              {r.retry_count} retry
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                            r.status === 'completed' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                            r.status === 'running' ? 'bg-indigo-50 text-indigo-700 border-indigo-200 animate-pulse' :
+                            r.status === 'cancelled' ? 'bg-slate-100 text-slate-600 border-slate-200' :
+                            'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}>
+                            {r.status === 'completed' ? '✓ Completed' : r.status === 'failed' ? `✕ Failed (Step ${r.failed_step || '?'})` : r.status}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-xs font-mono text-slate-600">
+                          {formatDuration(r.duration_ms)}
+                        </td>
+                        <td className="py-3 px-4 text-slate-400 text-xs font-mono">
+                          {new Date(r.created_at).toLocaleString()}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="inline-flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => handleInspectRun(r)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                              title="View Execution Report"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                            {r.status === 'failed' && (
+                              <button
+                                type="button"
+                                onClick={() => handleRetryFailedRun(r.id)}
+                                disabled={retryingRunId === r.id}
+                                className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                title={`Retry Failed Step (${r.failed_step || 1})`}
+                              >
+                                <RotateCcw className={`w-4 h-4 ${retryingRunId === r.id ? 'animate-spin' : ''}`} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => handleDeleteRun(r.id, e)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              title="Delete Run"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
